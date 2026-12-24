@@ -102,8 +102,14 @@ public struct ClipboardSettings: Sendable, Equatable {
     public var pollInterval: TimeInterval
     /// Text longer than this many UTF-8 bytes is not recorded.
     public var maxTextBytes: Int
-    /// Images whose pasteboard data is larger than this many bytes are not recorded.
+    /// Images larger than this many bytes are not recorded: both the pasteboard data of
+    /// compressed formats (PNG, JPEG, HEIC) and the PNG that would be stored. TIFF, which apps
+    /// usually offer uncompressed, may be larger on the pasteboard (up to 4 bytes per pixel at
+    /// ``maxImagePixels``), since its stored PNG is what counts.
     public var maxImageBytes: Int
+    /// Images with more pixels than this (width × height) are not recorded. Checked from the
+    /// image header before anything is decoded. Default 50 megapixels.
+    public var maxImagePixels: Int
 
     public init(
         maxItems: Int = 500,
@@ -111,7 +117,8 @@ public struct ClipboardSettings: Sendable, Equatable {
         excludedBundleIDs: Set<String> = ClipboardSettings.suggestedExcludedBundleIDs,
         pollInterval: TimeInterval = 0.5,
         maxTextBytes: Int = 1_000_000,
-        maxImageBytes: Int = 30_000_000
+        maxImageBytes: Int = 30_000_000,
+        maxImagePixels: Int = 50_000_000
     ) {
         self.maxItems = maxItems
         self.maxAge = maxAge
@@ -119,6 +126,7 @@ public struct ClipboardSettings: Sendable, Equatable {
         self.pollInterval = pollInterval
         self.maxTextBytes = maxTextBytes
         self.maxImageBytes = maxImageBytes
+        self.maxImagePixels = maxImagePixels
     }
 
     public static let `default` = ClipboardSettings()
@@ -137,6 +145,18 @@ public struct ClipboardSettings: Sendable, Equatable {
         "in.sinew.Enpass-Desktop",
         "com.nordsec.nordpass",
     ]
+}
+
+extension ClipboardSettings {
+    /// Largest pasteboard data read for an image of this type. Uncompressed TIFF of an image
+    /// at the pixel cap is about 4 bytes per pixel, so TIFF gets that allowance (plus 1 MB for
+    /// headers); the pixel cap and the stored PNG size are the real limits.
+    func rawImageByteLimit(forType type: String) -> Int {
+        guard type == PasteboardTypes.tiff else { return maxImageBytes }
+        let (uncompressed, overflow) = max(0, maxImagePixels).multipliedReportingOverflow(by: 4)
+        let allowance = overflow || uncompressed > Int.max - 1_000_000 ? Int.max : uncompressed + 1_000_000
+        return max(maxImageBytes, allowance)
+    }
 }
 
 /// What happened on one check of the pasteboard. Returned by ``ClipboardHistory/checkNow()``,

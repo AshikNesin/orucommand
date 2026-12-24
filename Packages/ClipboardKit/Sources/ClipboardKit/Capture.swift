@@ -4,8 +4,14 @@ import Foundation
 import ImageIO
 
 /// Turns what is on the pasteboard into a ``PreparedClip``, applying the skip rules.
-/// The rules that need only type names (secret, transient, own write, excluded app) run before
-/// any content is read, so skipped items are never read at all.
+///
+/// Reading happens in two steps:
+/// 1. ``readRaw(from:candidates:settings:)`` touches the pasteboard. The caller holds its
+///    pasteboard lock and checks afterwards that the change count did not move. The rules that
+///    need only type names (secret, transient, own write, excluded app) run before any content
+///    is read, so skipped items are never read at all.
+/// 2. ``prepare(_:source:settings:existingID:)`` does the slow part (hashing, the database
+///    lookup, image decoding) without touching the pasteboard.
 enum ClipReader {
     enum Result {
         case clip(PreparedClip)
@@ -13,12 +19,33 @@ enum ClipReader {
         case skipped(CaptureOutcome)
     }
 
-    static func read(
+    /// Content as read from the pasteboard, before any slow work.
+    enum Raw {
+        case files([URL])
+        case text(String, isLink: Bool, rtf: Data?)
+        case image(Data, type: String)
+    }
+
+    /// Where the source app came from.
+    enum Origin: Equatable {
+        /// The copy's `org.nspasteboard.source` marker named this bundle id.
+        case marker(String)
+        /// The app that was frontmost when the change most plausibly happened.
+        case app(SourceApp)
+    }
+
+    enum RawResult {
+        case raw(Raw, Origin)
+        case skipped(CaptureOutcome)
+    }
+
+    /// Reads the pasteboard. `candidates` are the apps that were frontmost since the previous
+    /// check, earliest first; the copy happened while one of them was in front.
+    static func readRaw(
         from pasteboard: PasteboardSource,
-        apps: SourceAppProvider,
-        settings: ClipboardSettings,
-        existingID: (String) -> ClipboardItemID?
-    ) -> Result {
+        candidates: [SourceApp],
+        settings: ClipboardSettings
+    ) -> RawResult {
         let types = pasteboard.types()
         let typeSet = Set(types)
         if typeSet.contains(PasteboardTypes.ownWriteMarker) { return .skipped(.skippedOwnWrite) }
@@ -30,23 +57,63 @@ enum ClipReader {
             return .skipped(.skippedTransient)
         }
 
-        // Source: the copy's own marker if it has one, otherwise the app in front.
-        var source = SourceApp(bundleID: nil, name: nil)
+        // Source: the copy's own marker if it has one. Otherwise we cannot tell which of the
+        // apps that were in front since the last check made the copy, so it is skipped if any
+        // of them is excluded, and attributed to the earliest one.
+        let origin: Origin
         if typeSet.contains(PasteboardTypes.source),
            let bundleID = pasteboard.string(forType: PasteboardTypes.source)?.trimmingCharacters(in: .whitespacesAndNewlines),
            !bundleID.isEmpty {
-            source = apps.app(bundleID: bundleID)
-        }
-        if source.bundleID == nil, let front = apps.frontmostApp() {
-            source = front
-        }
-        if let bundleID = source.bundleID, settings.excludedBundleIDs.contains(bundleID) {
-            return .skipped(.skippedExcludedApp(bundleID))
+            if settings.excludedBundleIDs.contains(bundleID) { return .skipped(.skippedExcludedApp(bundleID)) }
+            origin = .marker(bundleID)
+        } else {
+            if let excluded = candidates.lazy.compactMap(\.bundleID).first(where: settings.excludedBundleIDs.contains) {
+                return .skipped(.skippedExcludedApp(excluded))
+            }
+            origin = .app(candidates.first ?? SourceApp(bundleID: nil, name: nil))
         }
 
         if typeSet.contains(PasteboardTypes.fileURL) {
             let urls = pasteboard.fileURLs().filter(\.isFileURL)
             guard !urls.isEmpty else { return .skipped(.skippedUnsupported) }
+            return .raw(.files(urls), origin)
+        }
+
+        if let text = pasteboard.string(forType: PasteboardTypes.plainText) {
+            // Size first: everything after this may copy the string.
+            guard text.utf8.count <= settings.maxTextBytes else { return .skipped(.skippedTooLarge) }
+            guard text.unicodeScalars.contains(where: { !CharacterSet.whitespacesAndNewlines.contains($0) }) else {
+                return .skipped(.skippedUnsupported)
+            }
+            let link = isLink(text)
+            var rtf: Data?
+            if !link, typeSet.contains(PasteboardTypes.rtf), let data = pasteboard.data(forType: PasteboardTypes.rtf),
+               data.count <= settings.maxTextBytes {
+                rtf = data
+            }
+            return .raw(.text(text, isLink: link, rtf: rtf), origin)
+        }
+
+        if let imageType = PasteboardTypes.imageTypes.first(where: typeSet.contains) {
+            guard let data = pasteboard.data(forType: imageType), !data.isEmpty else {
+                return .skipped(.skippedUnsupported)
+            }
+            guard data.count <= settings.rawImageByteLimit(forType: imageType) else { return .skipped(.skippedTooLarge) }
+            return .raw(.image(data, type: imageType), origin)
+        }
+
+        return .skipped(.skippedUnsupported)
+    }
+
+    /// Hashes, de-duplicates and (for images) decodes. Does not touch the pasteboard.
+    static func prepare(
+        _ raw: Raw,
+        source: SourceApp,
+        settings: ClipboardSettings,
+        existingID: (String) -> ClipboardItemID?
+    ) -> Result {
+        switch raw {
+        case .files(let urls):
             let paths = urls.map { $0.standardizedFileURL.path }
             let hash = sha256Hex("f\u{0}" + paths.joined(separator: "\n"))
             if let id = existingID(hash) { return .existing(id, source) }
@@ -57,51 +124,39 @@ enum ClipReader {
                 preview: String(preview.prefix(ClipboardRow.previewLength)),
                 searchText: ClipboardStore.searchText(for: paths.joined(separator: "\n")),
                 source: source, byteSize: paths.reduce(0) { $0 + $1.utf8.count }))
-        }
 
-        if let text = pasteboard.string(forType: PasteboardTypes.plainText) {
-            guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                return .skipped(.skippedUnsupported)
-            }
-            let size = text.utf8.count
-            guard size <= settings.maxTextBytes else { return .skipped(.skippedTooLarge) }
-            let kind: ClipboardItemKind = isLink(text) ? .link : .text
+        case .text(let text, let link, let rtf):
             let hash = sha256Hex("t\u{0}" + text)
             if let id = existingID(hash) { return .existing(id, source) }
-            var rtf: Data?
-            if kind == .text, typeSet.contains(PasteboardTypes.rtf), let data = pasteboard.data(forType: PasteboardTypes.rtf),
-               data.count <= settings.maxTextBytes {
-                rtf = data
-            }
             return .clip(PreparedClip(
-                kind: kind, hash: hash,
-                text: kind == .link ? text.trimmingCharacters(in: .whitespacesAndNewlines) : text,
+                kind: link ? .link : .text, hash: hash,
+                text: link ? text.trimmingCharacters(in: .whitespacesAndNewlines) : text,
                 rtf: rtf, image: nil, preview: preview(for: text),
                 searchText: ClipboardStore.searchText(for: text),
-                source: source, byteSize: size + (rtf?.count ?? 0)))
-        }
+                source: source, byteSize: text.utf8.count + (rtf?.count ?? 0)))
 
-        if let imageType = PasteboardTypes.imageTypes.first(where: typeSet.contains) {
-            guard let data = pasteboard.data(forType: imageType), !data.isEmpty else {
-                return .skipped(.skippedUnsupported)
-            }
-            guard data.count <= settings.maxImageBytes else { return .skipped(.skippedTooLarge) }
+        case .image(let data, let type):
             let hash = sha256Hex(data, prefix: "i")
             if let id = existingID(hash) { return .existing(id, source) }
-            guard let image = ImageProcessing.prepare(data, isPNG: imageType == PasteboardTypes.png) else {
+            switch ImageProcessing.prepare(data, isPNG: type == PasteboardTypes.png,
+                                           maxPixels: settings.maxImagePixels, maxPNGBytes: settings.maxImageBytes) {
+            case .unsupported:
                 return .skipped(.skippedUnsupported)
+            case .tooLarge:
+                return .skipped(.skippedTooLarge)
+            case .image(let image):
+                return .clip(PreparedClip(
+                    kind: .image, hash: hash, text: nil, rtf: nil, image: image,
+                    preview: "Image \(image.width) × \(image.height)",
+                    searchText: "image", source: source, byteSize: image.png.count))
             }
-            return .clip(PreparedClip(
-                kind: .image, hash: hash, text: nil, rtf: nil, image: image,
-                preview: "Image \(image.width) × \(image.height)",
-                searchText: "image", source: source, byteSize: image.png.count))
         }
-
-        return .skipped(.skippedUnsupported)
     }
 
     /// A single http(s), ftp or mailto link with nothing else around it.
     static func isLink(_ text: String) -> Bool {
+        // A link is at most 4096 characters; don't trim megabytes of text to find that out.
+        guard text.utf8.count <= 65_536 else { return false }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.count <= 4096, !trimmed.contains(where: { $0.isWhitespace }),
               let url = URL(string: trimmed), let scheme = url.scheme?.lowercased()
@@ -155,25 +210,35 @@ enum ClipReader {
 enum ImageProcessing {
     static let thumbnailMaxPixels = 256
 
+    enum Outcome {
+        case image(PreparedImage)
+        case tooLarge
+        case unsupported
+    }
+
     /// Decodes pasteboard image data, re-encodes it as PNG if needed and makes a thumbnail.
-    static func prepare(_ data: Data, isPNG: Bool) -> PreparedImage? {
+    /// The pixel count is checked from the header before anything is decoded.
+    static func prepare(_ data: Data, isPNG: Bool, maxPixels: Int, maxPNGBytes: Int) -> Outcome {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
               CGImageSourceGetCount(source) > 0,
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let width = properties[kCGImagePropertyPixelWidth] as? Int,
               let height = properties[kCGImagePropertyPixelHeight] as? Int,
               width > 0, height > 0
-        else { return nil }
+        else { return .unsupported }
+        let (pixels, overflow) = width.multipliedReportingOverflow(by: height)
+        guard !overflow, pixels <= maxPixels else { return .tooLarge }
 
         let png: Data
         if isPNG {
             png = data
         } else {
             guard let image = CGImageSourceCreateImageAtIndex(source, 0, nil), let encoded = encode(image, type: "public.png") else {
-                return nil
+                return .unsupported
             }
             png = encoded
         }
+        guard png.count <= maxPNGBytes else { return .tooLarge }
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
@@ -181,7 +246,7 @@ enum ImageProcessing {
         ]
         let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
             .flatMap { encode($0, type: "public.png") }
-        return PreparedImage(png: png, thumbnail: thumbnail, width: width, height: height)
+        return .image(PreparedImage(png: png, thumbnail: thumbnail, width: width, height: height))
     }
 
     static func encode(_ image: CGImage, type: String) -> Data? {
@@ -190,13 +255,5 @@ enum ImageProcessing {
         CGImageDestinationAddImage(destination, image, nil)
         guard CGImageDestinationFinalize(destination) else { return nil }
         return output as Data
-    }
-
-    /// TIFF version of a stored PNG, for apps that only accept TIFF when pasting.
-    static func tiff(fromPNG png: Data) -> Data? {
-        guard let source = CGImageSourceCreateWithData(png as CFData, nil),
-              let image = CGImageSourceCreateImageAtIndex(source, 0, nil)
-        else { return nil }
-        return encode(image, type: "public.tiff")
     }
 }

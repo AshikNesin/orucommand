@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 import CoreGraphics
 import Foundation
 
@@ -123,6 +124,23 @@ public protocol SourceAppProvider: AnyObject {
     func frontmostApp() -> SourceApp?
     /// Name for a bundle id (used when the copy names its source app).
     func app(bundleID: String) -> SourceApp
+    /// Calls `handler`, on any thread, each time an app becomes frontmost, until the returned
+    /// object is released. ClipboardKit uses it to know every app that was in front between two
+    /// checks: a copy is skipped if any of them is excluded, and is attributed to the earliest.
+    /// The default implementation returns nil (no tracking), and then only the app in front at
+    /// check time is considered.
+    func observeActivations(_ handler: @escaping @Sendable (SourceApp) -> Void) -> AnyObject?
+}
+
+extension SourceAppProvider {
+    public func observeActivations(_ handler: @escaping @Sendable (SourceApp) -> Void) -> AnyObject? { nil }
+}
+
+/// Runs a closure when released.
+private final class ObservationToken {
+    private let cancel: () -> Void
+    init(_ cancel: @escaping () -> Void) { self.cancel = cancel }
+    deinit { cancel() }
 }
 
 /// Uses `NSWorkspace`. Its frontmost-app value is only kept current while the main run loop
@@ -136,6 +154,17 @@ public final class WorkspaceSourceAppProvider: SourceAppProvider, @unchecked Sen
     public func frontmostApp() -> SourceApp? {
         guard let app = NSWorkspace.shared.frontmostApplication else { return nil }
         return SourceApp(bundleID: app.bundleIdentifier, name: app.localizedName)
+    }
+
+    /// Observes `NSWorkspace.didActivateApplicationNotification` (posted on the main thread).
+    public func observeActivations(_ handler: @escaping @Sendable (SourceApp) -> Void) -> AnyObject? {
+        let center = NSWorkspace.shared.notificationCenter
+        let token = center.addObserver(forName: NSWorkspace.didActivateApplicationNotification,
+                                       object: nil, queue: nil) { note in
+            guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
+            handler(SourceApp(bundleID: app.bundleIdentifier, name: app.localizedName))
+        }
+        return ObservationToken { center.removeObserver(token) }
     }
 
     public func app(bundleID: String) -> SourceApp {
@@ -162,14 +191,20 @@ public protocol KeystrokePoster: AnyObject {
 }
 
 /// Posts ⌘V to the frontmost app through the HID event tap.
+///
+/// The key code is the one that types "v" with ⌘ held in the current ASCII-capable keyboard
+/// layout (the layout macOS uses for ⌘ shortcuts), so it is right on Dvorak, AZERTY and
+/// "Dvorak – QWERTY ⌘" alike. It falls back to key code 9 (V on ANSI keyboards).
 public final class SystemKeystrokePoster: KeystrokePoster, @unchecked Sendable {
+    private let lock = NSLock()
+    private var lastKeyCode = PasteKey.ansiV
+
     public init() {}
 
     public var canPostEvents: Bool { AccessibilityPermission.isGranted }
 
     public func postPaste() throws {
-        // kVK_ANSI_V, the physical V key on ANSI keyboards.
-        let keyV: CGKeyCode = 0x09
+        let keyV = pasteKeyCode()
         let source = CGEventSource(stateID: .combinedSessionState)
         guard
             let down = CGEvent(keyboardEventSource: source, virtualKey: keyV, keyDown: true),
@@ -179,6 +214,66 @@ public final class SystemKeystrokePoster: KeystrokePoster, @unchecked Sendable {
         up.flags = .maskCommand
         down.post(tap: .cghidEventTap)
         up.post(tap: .cghidEventTap)
+    }
+
+    /// Text Input Source calls are main-thread only; off the main thread the last code found is used.
+    private func pasteKeyCode() -> CGKeyCode {
+        lock.lock()
+        defer { lock.unlock() }
+        if Thread.isMainThread {
+            lastKeyCode = PasteKey.currentLayoutData()
+                .flatMap { PasteKey.keyCode(typing: "v", withCommand: true, layoutData: $0) } ?? PasteKey.ansiV
+        }
+        return lastKeyCode
+    }
+}
+
+/// Finds the key code that types a character in a keyboard layout.
+enum PasteKey {
+    /// kVK_ANSI_V.
+    static let ansiV: CGKeyCode = 0x09
+
+    /// The 'uchr' data of the current ASCII-capable keyboard layout. Main thread only.
+    static func currentLayoutData() -> Data? {
+        guard let source = TISCopyCurrentASCIICapableKeyboardLayoutInputSource()?.takeRetainedValue() else { return nil }
+        return layoutData(of: source)
+    }
+
+    /// The 'uchr' data of an installed layout, by input source id (for example
+    /// "com.apple.keylayout.Dvorak"), whether or not the user has enabled it.
+    static func layoutData(inputSourceID: String) -> Data? {
+        let filter = [kTISPropertyInputSourceID as String: inputSourceID] as CFDictionary
+        guard let list = TISCreateInputSourceList(filter, true)?.takeRetainedValue() as? [TISInputSource],
+              let source = list.first
+        else { return nil }
+        return layoutData(of: source)
+    }
+
+    private static func layoutData(of source: TISInputSource) -> Data? {
+        guard let pointer = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) else { return nil }
+        return Unmanaged<CFData>.fromOpaque(pointer).takeUnretainedValue() as Data
+    }
+
+    /// The lowest key code (0–127) that produces `character` in the layout, or nil.
+    static func keyCode(typing character: Character, withCommand: Bool, layoutData: Data) -> CGKeyCode? {
+        let target = Array(String(character).utf16)
+        let modifiers = withCommand ? UInt32((cmdKey >> 8) & 0xFF) : 0
+        let keyboardType = UInt32(LMGetKbdType())
+        return layoutData.withUnsafeBytes { raw -> CGKeyCode? in
+            guard let layout = raw.baseAddress?.assumingMemoryBound(to: UCKeyboardLayout.self) else { return nil }
+            var chars = [UniChar](repeating: 0, count: 4)
+            for code in UInt16(0)..<128 {
+                var deadKeyState: UInt32 = 0
+                var length = 0
+                let status = UCKeyTranslate(layout, code, UInt16(kUCKeyActionDown), modifiers, keyboardType,
+                                            OptionBits(kUCKeyTranslateNoDeadKeysMask), &deadKeyState,
+                                            chars.count, &length, &chars)
+                if status == noErr, length == target.count, Array(chars.prefix(length)) == target {
+                    return CGKeyCode(code)
+                }
+            }
+            return nil
+        }
     }
 }
 
