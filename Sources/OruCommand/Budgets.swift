@@ -1,4 +1,5 @@
 import AppKit
+import ClipboardKit
 import OruCommandCore
 
 /// Measures the PRD's speed budgets from inside the real app, for `make budgets`.
@@ -15,6 +16,12 @@ final class BudgetsRun {
 
     private static let rounds = 20
     private static let queries = ["saf", "vsc", "sys set", "term", "a", "wifi", "quit", "zzzz", "calc"]
+    /// Typed inside each mode, after its keyword and Tab.
+    private static let modeQueries: [(keyword: String, queries: [String])] = [
+        ("clip", ["invoice", "http", "e", "zzzz"]),
+        ("emoji", ["thumbs", "party", "flag india", "s"]),
+        ("win", ["left", "third", "max"]),
+    ]
 
     init(app: AppDelegate, output: String) {
         self.app = app
@@ -23,7 +30,11 @@ final class BudgetsRun {
 
     private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
 
-    func start() {
+    func start(quick: Bool) {
+        if quick {
+            finish()
+            exit(0)
+        }
         // The same handler the hot key runs, timed from the key press to the frame being handed
         // to the window server.
         app.hotKeys.on(ShortcutID.toggle) { [unowned self] in
@@ -42,6 +53,18 @@ final class BudgetsRun {
             steps.append { [unowned self] in if !app.panel.isVisible { app.panel.show() } }
             for character in query { steps.append { [unowned self] in type(String(character)) } }
             for _ in query { steps.append { [unowned self] in type("\u{7F}", keyCode: Key.delete) } }
+        }
+        for (keyword, queries) in BudgetsRun.modeQueries {
+            steps.append { [unowned self] in
+                app.panel.hide()
+                app.panel.show()
+            }
+            for character in keyword { steps.append { [unowned self] in type(String(character)) } }
+            steps.append { [unowned self] in type("\t", keyCode: Key.tab) }
+            for query in queries {
+                for character in query { steps.append { [unowned self] in type(String(character)) } }
+                for _ in query { steps.append { [unowned self] in type("\u{7F}", keyCode: Key.delete) } }
+            }
         }
         steps.append { [unowned self] in app.panel.hide() }
         steps.append { [unowned self] in finish() }
@@ -84,10 +107,37 @@ final class BudgetsRun {
             "apps": app.index.apps.count,
             "panes": app.index.panes.count,
             "keystrokes": keyTimes.count,
+            "clips": (try? app.clipboard.history?.count()) ?? 0,
             "pid": Int(getpid()),
         ]
         if let data = try? JSONSerialization.data(withJSONObject: result, options: [.prettyPrinted, .sortedKeys]) {
             try? data.write(to: URL(fileURLWithPath: output), options: .atomic)
+        }
+    }
+
+    // MARK: A full clipboard history to measure against
+
+    /// A pasteboard that only this process sees, so seeding never touches the real clipboard.
+    private final class ScriptedPasteboard: PasteboardSource {
+        var changeCount = 0
+        var text = ""
+        func types() -> [String] { [PasteboardTypes.plainText] }
+        func string(forType type: String) -> String? { type == PasteboardTypes.plainText ? text : nil }
+        func data(forType type: String) -> Data? { type == PasteboardTypes.plainText ? Data(text.utf8) : nil }
+        func fileURLs() -> [URL] { [] }
+        func write(items: [[String: Data]]) -> Int { changeCount += 1; return changeCount }
+    }
+
+    static func seedClipboard(count: Int, directory: URL) {
+        let pasteboard = ScriptedPasteboard()
+        guard let history = try? ClipboardHistory(directory: directory, pasteboard: pasteboard) else { return }
+        let words = ["invoice", "meeting", "https://example.com/docs", "release", "budget", "panel", "swift", "window",
+                     "thanks", "address", "password hint", "todo", "lorem ipsum dolor sit amet", "42", "function"]
+        for index in 0..<count {
+            pasteboard.text = "\(words[index % words.count]) \(index): \(words[(index * 7 + 3) % words.count]) "
+                + String(repeating: "note ", count: index % 40)
+            pasteboard.changeCount += 1
+            history.checkNow()
         }
     }
 }

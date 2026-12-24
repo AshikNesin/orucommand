@@ -32,6 +32,10 @@ struct LaunchOptions {
     var dataDirectory: URL?
     /// Run the performance measurements, write them to this file as JSON, then idle.
     var budgetsOutput: String?
+    /// With `--budgets`: write only the time to ready, then quit.
+    var budgetsQuick = false
+    /// Fill the clipboard history in the data folder with this many made-up items, then quit.
+    var seedClipboard: Int?
     /// Don't show the panel when the app starts.
     var startsHidden = false
 
@@ -41,6 +45,8 @@ struct LaunchOptions {
             switch argument {
             case "--data-dir": dataDirectory = iterator.next().map { URL(fileURLWithPath: $0, isDirectory: true) }
             case "--budgets": budgetsOutput = iterator.next()
+            case "--budgets-quick": budgetsQuick = true
+            case "--seed-clipboard": seedClipboard = iterator.next().flatMap { Int($0) }
             case "--hidden": startsHidden = true
             default: break
             }
@@ -73,6 +79,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let launchedAtLogin = NSAppleEventManager.shared().currentAppleEvent?
             .paramDescriptor(forKeyword: keyAEPropData)?.enumCodeValue == keyAELaunchedAsLogInItem
 
+        if let count = options.seedClipboard {
+            BudgetsRun.seedClipboard(count: count, directory: dataDirectory.appendingPathComponent("Clipboard", isDirectory: true))
+            exit(0)
+        }
         KeyCombo.installLayoutNames()
         registry = ShortcutRegistry(storage: Preferences.shared)
         registry.register(AppDelegate.shellShortcuts + ClipboardFeature.shortcuts + EmojiFeature.shortcuts + WindowFeature.shortcuts)
@@ -114,7 +124,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             DispatchQueue.main.async { self.emoji.mode.load() }
             if let output = options.budgetsOutput {
                 budgets = BudgetsRun(app: self, output: output)
-                budgets?.start()
+                // Started a moment later so the emoji data is in, as it is whenever a person types.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [self] in budgets?.start(quick: options.budgetsQuick) }
             } else if !launchedAtLogin, !options.startsHidden {
                 // Opened by hand: show the panel, since there is no Dock or menu bar icon to find.
                 panel.show()
