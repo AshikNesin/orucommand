@@ -14,7 +14,7 @@ final class IconCache {
     /// Emoji pictures in the order they were drawn. There are thousands of emoji and a person
     /// sees a few screens of them, so only the latest are kept.
     private var glyphKeys: [Key] = []
-    private static let glyphLimit = 240
+    private static let glyphLimit = 160
     private var waiting: [Key: [(NSImage) -> Void]] = [:]
     private let queue = DispatchQueue(label: "io.nesin.OruCommand.icons", qos: .userInitiated)
     private var generation = 0
@@ -57,6 +57,12 @@ final class IconCache {
                 self.waiting.removeValue(forKey: key)?.forEach { $0(image) }
             }
         }
+    }
+
+    /// Drops the emoji pictures. They are quick to draw again and a few megabytes to keep.
+    func removeGlyphs() {
+        glyphKeys.forEach { images.removeValue(forKey: $0) }
+        glyphKeys.removeAll()
     }
 
     private func remember(glyph key: Key) {
@@ -115,7 +121,13 @@ final class IconCache {
                                       width: drawn.width, height: drawn.height))
             }
         case .text(let text):
-            let string = NSAttributedString(string: text, attributes: [.font: NSFont.systemFont(ofSize: size * 0.7)])
+            let side = size * 0.7
+            if let glyph = EmojiGlyphs.shared.image(for: text, pixels: Int((side * scale).rounded())) {
+                context.cgContext.interpolationQuality = .high
+                context.cgContext.draw(glyph, in: CGRect(x: (size - side) / 2, y: (size - side) / 2, width: side, height: side))
+                break
+            }
+            let string = NSAttributedString(string: text, attributes: [.font: NSFont.systemFont(ofSize: side)])
             let bounds = string.size()
             string.draw(at: NSPoint(x: (size - bounds.width) / 2, y: (size - bounds.height) / 2))
         case .symbol:

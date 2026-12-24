@@ -143,7 +143,10 @@ final class PanelController: NSObject, NSWindowDelegate, NSTextFieldDelegate {
         // Hand memory freed by this session (result rows, pictures) back to the system once
         // the panel has been away for a moment.
         trim?.cancel()
-        let work = DispatchWorkItem { malloc_zone_pressure_relief(nil, 0) }
+        let work = DispatchWorkItem {
+            IconCache.shared.removeGlyphs()
+            malloc_zone_pressure_relief(nil, 0)
+        }
         trim = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: work)
         if mode !== root {
