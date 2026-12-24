@@ -179,7 +179,7 @@ final class ResultListView: ResultCanvas, ResultsPresenter {
         let right = frame.maxX - inset
         let kindWidth = ResultCanvas.draw(
             hint ?? item.kind,
-            attributes: ResultCanvas.attributes(ResultListView.kindFont, hint == nil ? .tertiaryLabelColor : .secondaryLabelColor),
+            attributes: ResultCanvas.attributes(ResultListView.kindFont, hint == nil ? .secondaryLabelColor : .labelColor),
             x: right, midY: frame.midY, maxWidth: 240, alignRight: true)
 
         var x = inset + size + 10
@@ -188,7 +188,7 @@ final class ResultListView: ResultCanvas, ResultsPresenter {
                                            x: x, midY: frame.midY, maxWidth: available)
         x += titleWidth
         available -= titleWidth
-        if let badge = item.badgeSymbol, let image = symbol(badge, pointSize: 10, weight: .semibold, color: .tertiaryLabelColor) {
+        if let badge = item.badgeSymbol, let image = symbol(badge, pointSize: 10, weight: .semibold, color: .secondaryLabelColor) {
             ResultCanvas.drawCentred(image, in: NSRect(x: x + 5, y: frame.midY - 7, width: 14, height: 14))
             x += 19
             available -= 19

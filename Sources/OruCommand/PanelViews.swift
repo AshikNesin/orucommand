@@ -166,7 +166,9 @@ final class ModeTokenView: NSView {
 
     func set(title: String, symbolName: String) {
         self.title = title
+        // Coloured by the symbol itself, so it follows light and dark without redrawing it by hand.
         let configuration = NSImage.SymbolConfiguration(pointSize: 12, weight: .medium)
+            .applying(NSImage.SymbolConfiguration(paletteColors: [.labelColor]))
         symbol = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil)?.withSymbolConfiguration(configuration)
         needsDisplay = true
     }
@@ -183,14 +185,7 @@ final class ModeTokenView: NSView {
         if let symbol {
             let size = symbol.size
             let rect = NSRect(x: x, y: (bounds.height - size.height) / 2, width: size.width, height: size.height)
-            symbol.isTemplate = true
-            if let tinted = symbol.copy() as? NSImage {
-                tinted.lockFocus()
-                NSColor.labelColor.set()
-                NSRect(origin: .zero, size: size).fill(using: .sourceAtop)
-                tinted.unlockFocus()
-                tinted.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
-            }
+            symbol.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
             x += 20
         }
         let attributes: [NSAttributedString.Key: Any] = [.font: ModeTokenView.font, .foregroundColor: NSColor.labelColor]

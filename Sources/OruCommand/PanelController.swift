@@ -81,7 +81,7 @@ final class PanelController: NSObject, NSWindowDelegate, NSTextFieldDelegate {
         window.displayIfNeeded()
     }
 
-    /// Runs the launcher through the panel once, invisibly, at launch. The first time anything is
+    /// Runs every mode through the panel once, invisibly, at launch. The first time anything is
     /// drawn AppKit sets up fonts, the text editor, symbol images and window surfaces, which takes
     /// tens of milliseconds; paying that here keeps the first hot key press and the first key
     /// stroke as quick as every later one.
@@ -93,10 +93,13 @@ final class PanelController: NSObject, NSWindowDelegate, NSTextFieldDelegate {
         }
         window.orderFrontRegardless()
         window.makeFirstResponder(searchBar.field)
-        for query in ["a", ""] {
-            searchBar.field.stringValue = query
-            reload()
-            flush()
+        for mode in modes + [root] {
+            for query in ["a", ""] {
+                searchBar.field.stringValue = query
+                apply(mode: mode)
+                reload()
+                flush()
+            }
         }
         window.orderOut(nil)
         window.alphaValue = 1

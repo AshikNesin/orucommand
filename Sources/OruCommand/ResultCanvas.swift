@@ -71,27 +71,48 @@ class ResultCanvas: NSView {
 
     // MARK: Drawing helpers
 
-    private static let truncating: NSParagraphStyle = {
-        let style = NSMutableParagraphStyle()
-        style.lineBreakMode = .byTruncatingTail
-        return style
-    }()
-
     static func attributes(_ font: NSFont, _ color: NSColor) -> [NSAttributedString.Key: Any] {
-        [.font: font, .foregroundColor: color, .paragraphStyle: truncating]
+        [.font: font, .foregroundColor: color]
     }
 
+    private static var ellipses: [String: CTLine] = [:]
+
     /// Draws one line of text, vertically centred on `midY`, cut with an ellipsis at `maxWidth`.
-    /// Returns the width it took.
+    /// Returns the width it took. Core Text directly: the AppKit string drawing calls take
+    /// about a millisecond for a long line that needs cutting, this takes a few microseconds.
     @discardableResult
     static func draw(_ text: String, attributes: [NSAttributedString.Key: Any], x: CGFloat, midY: CGFloat,
                      maxWidth: CGFloat, alignRight: Bool = false) -> CGFloat {
-        guard !text.isEmpty, maxWidth > 4 else { return 0 }
-        let string = text as NSString
-        let size = string.size(withAttributes: attributes)
-        let width = min(ceil(size.width), maxWidth)
-        let rect = NSRect(x: alignRight ? x - width : x, y: (midY - size.height / 2).rounded(), width: width, height: ceil(size.height))
-        string.draw(with: rect, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: attributes)
+        guard !text.isEmpty, maxWidth > 4, let context = NSGraphicsContext.current?.cgContext,
+              let font = attributes[.font] as? NSFont, let color = attributes[.foregroundColor] as? NSColor else { return 0 }
+        // A row never shows more than this many characters, and laying out costs time per character.
+        var shown = text.count > 180 ? String(text.prefix(180)) : text
+        if shown.contains(where: \.isNewline) { shown = shown.replacingOccurrences(of: "\n", with: " ").replacingOccurrences(of: "\r", with: " ") }
+        // The colour as it is in this appearance; the label colours differ between light and dark.
+        let core: [NSAttributedString.Key: Any] = [
+            kCTFontAttributeName as NSAttributedString.Key: font,
+            kCTForegroundColorAttributeName as NSAttributedString.Key: color.cgColor,
+        ]
+        var line = CTLineCreateWithAttributedString(NSAttributedString(string: shown, attributes: core))
+        var ascent: CGFloat = 0, descent: CGFloat = 0
+        var width = CGFloat(CTLineGetTypographicBounds(line, &ascent, &descent, nil))
+        if width > maxWidth || shown.count < text.count {
+            let key = "\(font.pointSize)|\(font.fontName)|\(color.cgColor.hashValue)"
+            let token = ellipses[key] ?? CTLineCreateWithAttributedString(NSAttributedString(string: "…", attributes: core))
+            if ellipses.count > 32 { ellipses.removeAll() }
+            ellipses[key] = token
+            if let cut = CTLineCreateTruncatedLine(line, Double(min(width, maxWidth)), .end, token) {
+                line = cut
+                width = CGFloat(CTLineGetTypographicBounds(line, &ascent, &descent, nil))
+            }
+        }
+        width = min(ceil(width), maxWidth)
+        context.saveGState()
+        // The canvas is flipped; text is not.
+        context.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
+        context.textPosition = CGPoint(x: alignRight ? x - width : x, y: (midY + (ascent - descent) / 2).rounded())
+        CTLineDraw(line, context)
+        context.restoreGState()
         return width
     }
 
