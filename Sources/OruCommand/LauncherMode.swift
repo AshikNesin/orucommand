@@ -8,8 +8,11 @@ struct Command {
     let title: String
     var aliases: [String] = []
     var symbol: String
+    var kind = "Command"
     var actionTitle = "Run"
     var after: ItemAction.After = .close
+    /// When this returns false the command is left out of the results (Pause while paused).
+    var isAvailable: (() -> Bool)?
     let run: (ActionContext) -> Void
 }
 
@@ -29,6 +32,7 @@ final class LauncherMode: PanelMode {
     private var items: [ResultItem] = []
     private var candidates: [Candidate] = []
     private var positions: [String: Int] = [:]
+    private var availability: [String: () -> Bool] = [:]
     private var needsRebuild = true
     private var suggestions: [ResultItem]?
 
@@ -64,6 +68,7 @@ final class LauncherMode: PanelMode {
         needsRebuild = false
         items.removeAll(keepingCapacity: true)
         candidates.removeAll(keepingCapacity: true)
+        availability.removeAll()
 
         for app in index.apps {
             let url = URL(fileURLWithPath: app.path)
@@ -90,10 +95,11 @@ final class LauncherMode: PanelMode {
         }
         for command in commands {
             let item = ResultItem(
-                id: "command:" + command.id, title: command.title, kind: "Command", icon: .symbol(command.symbol),
+                id: "command:" + command.id, title: command.title, kind: command.kind, icon: .symbol(command.symbol),
                 primary: ItemAction(title: command.actionTitle, after: command.after, run: command.run))
             items.append(item)
             candidates.append(Candidate(id: item.id, title: command.title, aliases: command.aliases, bias: 1))
+            if let isAvailable = command.isAvailable { availability[item.id] = isAvailable }
         }
         positions = Dictionary(uniqueKeysWithValues: items.enumerated().map { ($0.element.id, $0.offset) })
     }
@@ -106,7 +112,8 @@ final class LauncherMode: PanelMode {
         if trimmed.isEmpty { return [ResultSection(title: nil, items: emptyState())] }
         let ranked = Ranker.rank(query: trimmed, candidates: candidates, history: history,
                                  now: Date().timeIntervalSince1970, limit: LauncherMode.resultLimit)
-        return [ResultSection(title: nil, items: ranked.map { items[$0.index] })]
+        let found = ranked.map { items[$0.index] }.filter { availability[$0.id]?() ?? true }
+        return [ResultSection(title: nil, items: found)]
     }
 
     /// The most used apps and commands. Until OruCommand has enough history of its own, the apps
@@ -116,7 +123,8 @@ final class LauncherMode: PanelMode {
         var chosen: [ResultItem] = []
         var seen = Set<String>()
         func take(_ id: String) {
-            guard chosen.count < LauncherMode.suggestionCount, let position = positions[id], seen.insert(id).inserted else { return }
+            guard chosen.count < LauncherMode.suggestionCount, let position = positions[id], seen.insert(id).inserted,
+                  availability[id]?() ?? true else { return }
             chosen.append(items[position])
         }
         history.mostUsed(now: Date().timeIntervalSince1970).forEach(take)

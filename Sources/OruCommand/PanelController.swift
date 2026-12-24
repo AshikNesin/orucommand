@@ -87,6 +87,11 @@ final class PanelController: NSObject, NSWindowDelegate, NSTextFieldDelegate {
 
     func toggle() { isVisible ? hide() : show() }
 
+    /// For a mode's own global shortcut: opens straight in it, or closes if it is showing.
+    func toggle(in mode: PanelMode) {
+        if isVisible, self.mode === mode { hide() } else if isVisible { enter(mode) } else { show(in: mode) }
+    }
+
     /// Shows the panel empty and ready to type, in the launcher or straight in a mode.
     func show(in mode: PanelMode? = nil) {
         let front = NSWorkspace.shared.frontmostApplication

@@ -8,9 +8,15 @@ import PackageDescription
 let package = Package(
     name: "OruCommand",
     platforms: [.macOS(.v13)],
+    // The three features are UI-free packages of their own, each with its own tests and demo.
+    dependencies: [
+        .package(path: "Packages/ClipboardKit"),
+        .package(path: "Packages/EmojiKit"),
+        .package(path: "Packages/WindowKit"),
+    ],
     targets: [
         .target(name: "OruCommandCore", linkerSettings: [.linkedLibrary("sqlite3")]),
-        .executableTarget(name: "OruCommand", dependencies: ["OruCommandCore"]),
+        .executableTarget(name: "OruCommand", dependencies: ["OruCommandCore", "ClipboardKit", "EmojiKit", "WindowKit"]),
         .executableTarget(name: "OruCommandCoreTests", dependencies: ["OruCommandCore"],
                           path: "Tests/OruCommandCoreTests"),
     ],

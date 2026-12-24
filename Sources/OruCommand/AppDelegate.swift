@@ -1,5 +1,6 @@
 import AppKit
 import OruCommandCore
+import SwiftUI
 
 /// The user's settings, in the app's own defaults. Nothing here leaves the Mac.
 final class Preferences: ShortcutStorage {
@@ -54,6 +55,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private(set) var panel: PanelController!
     private(set) var launcher: LauncherMode!
     private(set) var index = AppIndex()
+    private(set) var clipboard: ClipboardFeature!
+    private(set) var emoji: EmojiFeature!
+    private(set) var windows: WindowFeature!
     private var settings: SettingsWindowController?
     private var statusItem: NSStatusItem?
     private var budgets: BudgetsRun?
@@ -71,7 +75,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         KeyCombo.installLayoutNames()
         registry = ShortcutRegistry(storage: Preferences.shared)
-        registry.register(AppDelegate.shellShortcuts)
+        registry.register(AppDelegate.shellShortcuts + ClipboardFeature.shortcuts + EmojiFeature.shortcuts + WindowFeature.shortcuts)
 
         launcher = LauncherMode(index: index, store: UsageStore(directory: dataDirectory))
         launcher.add(shellCommands())
@@ -83,6 +87,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         hotKeys = HotKeyCenter(registry: registry)
         hotKeys.on(ShortcutID.toggle) { [weak self] in self?.panel.toggle() }
+
+        // The three features plug in here: each brings a mode, commands and shortcuts.
+        clipboard = ClipboardFeature(app: self)
+        emoji = EmojiFeature(app: self)
+        windows = WindowFeature(app: self)
+        for (mode, shortcut) in [(clipboard.mode, ShortcutID.clipboardOpen), (emoji.mode, ShortcutID.emojiOpen),
+                                 (windows.mode, ShortcutID.windowOpen)] as [(PanelMode, String)] {
+            panel.register(mode)
+            hotKeys.on(shortcut) { [weak self] in self?.panel.toggle(in: mode) }
+        }
+        windows.registerHotKeys(hotKeys)
+        launcher.add(clipboard.commands() + emoji.commands() + windows.commands())
         hotKeys.apply()
 
         NSApp.mainMenu = AppDelegate.mainMenu()
@@ -94,6 +110,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         index.start { [self] in
             launcher.prepare()
             readyAfter = Date().timeIntervalSince(AppDelegate.processStart)
+            // After the app is ready, so it costs the launch nothing: the emoji data.
+            DispatchQueue.main.async { self.emoji.mode.load() }
             if let output = options.budgetsOutput {
                 budgets = BudgetsRun(app: self, output: output)
                 budgets?.start()
@@ -152,7 +170,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     /// Settings panes that features add after General and Shortcuts.
-    func extraSettingsPanes() -> [SettingsPaneDescription] { [] }
+    func extraSettingsPanes() -> [SettingsPaneDescription] {
+        [
+            SettingsPaneDescription(id: "clipboard", title: "Clipboard", symbol: "doc.on.clipboard",
+                                    view: AnyView(ClipboardPane(model: ClipboardSettingsModel(feature: clipboard)))),
+            SettingsPaneDescription(id: "permissions", title: "Permissions", symbol: "lock.shield",
+                                    view: AnyView(PermissionsPane(model: PermissionsModel(clipboard: clipboard)))),
+        ]
+    }
 
     func updateStatusItem() {
         if Preferences.shared.showsMenuBarIcon {

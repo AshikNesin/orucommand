@@ -91,6 +91,8 @@ final class GeneralModel: ObservableObject {
         }
     }
 
+    func skinToneChanged() { app?.emoji.mode.skinToneChanged() }
+
     var toggleShortcut: String { app?.registry.combo(for: ShortcutID.toggle)?.display ?? "no shortcut" }
 }
 
@@ -110,6 +112,9 @@ struct GeneralPane: View {
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            Section {
+                SkinTonePicker(changed: model.skinToneChanged)
             }
             Section {
                 LabeledContent("Version", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "–")

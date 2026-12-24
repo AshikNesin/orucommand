@@ -1,7 +1,8 @@
 APP        := build/OruCommand.app
 BIN        := $(APP)/Contents/MacOS/OruCommand
 SOURCES    := Package.swift $(shell find Sources Packages -name '*.swift' -not -path '*/.build/*' 2>/dev/null)
-RESOURCES  := Resources/Info.plist Resources/AppIcon.icns
+EMOJI_DATA := Packages/EmojiKit/Sources/EmojiKit/Resources/emoji.tsv
+RESOURCES  := Resources/Info.plist Resources/AppIcon.icns $(EMOJI_DATA)
 
 # Put `SIGN_ID := <identity or SHA-1>` in local.mk (gitignored) to sign with your own
 # certificate; otherwise the app is ad-hoc signed. A stable identity matters here: with
@@ -29,7 +30,7 @@ $(BIN): $(SOURCES) $(RESOURCES)
 	             "$$($(call SPM_RELEASE,x86_64) --show-bin-path)/OruCommand" -output $(BIN)
 	strip -x $(BIN)
 	cp Resources/Info.plist $(APP)/Contents/Info.plist
-	cp Resources/AppIcon.icns $(APP)/Contents/Resources/
+	cp Resources/AppIcon.icns $(EMOJI_DATA) $(APP)/Contents/Resources/
 	codesign --force --sign "$(SIGN_ID)" $(APP)
 
 # Unit tests for matching, ranking and shortcuts (no XCTest; runs with the Command Line Tools).
@@ -45,7 +46,7 @@ testbuild: $(SOURCES) $(RESOURCES)
 	$(call SPM,debugtools) -c release -Xswiftc -DDEBUG_TOOLS --product OruCommand
 	cp "$$($(call SPM,debugtools) -c release --show-bin-path)/OruCommand" $(TESTAPP)/Contents/MacOS/OruCommand
 	cp Resources/Info.plist $(TESTAPP)/Contents/Info.plist
-	cp Resources/AppIcon.icns $(TESTAPP)/Contents/Resources/
+	cp Resources/AppIcon.icns $(EMOJI_DATA) $(TESTAPP)/Contents/Resources/
 	codesign --force --sign "$(SIGN_ID)" $(TESTAPP)
 	swiftc -O -module-cache-path build/cache scripts/dbg.swift -o build/obj/dbg
 
