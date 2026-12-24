@@ -23,9 +23,7 @@ public struct WindowActionResult: Sendable {
 /// (no animation) and the call returns once the window is in place.
 @MainActor
 public final class WindowManager {
-    private var histories: [WindowKey: WindowHistory] = [:]
-    private var order: [WindowKey] = []
-    private let historyLimit = 64
+    private var histories = HistoryStore<WindowKey>(limit: 64)
     private let screenProvider: @MainActor () -> [ScreenInfo]
 
     /// - Parameter screenProvider: the displays to lay out on; defaults to the live `NSScreen` list.
@@ -58,20 +56,18 @@ public final class WindowManager {
         guard AXIsProcessTrusted() else { throw WindowError.notTrusted }
 
         let window = try AXWindow.focused(pid: pid)
-        AXUIElementSetMessagingTimeout(window.element, AXWindow.messagingTimeout)
-        if window.isFullScreen { throw WindowError.fullScreen }
-        if window.isMinimized { throw WindowError.minimized }
+        if try window.isFullScreen { throw WindowError.fullScreen }
+        if try window.isMinimized { throw WindowError.minimized }
 
         let key = WindowKey(element: window.element, pid: window.pid)
         let current = try window.frame()
         let plan = try WindowLayout.plan(action, windowFrame: current, screens: screenProvider(),
                                          history: histories[key])
 
-        if plan.resizes && !window.isResizable {
-            // Moving between displays without resizing is still fine.
-            if action.resizes { throw WindowError.notResizable }
-        }
-        let resize = plan.resizes && window.isResizable
+        let resizable = plan.resizes ? try window.isResizable : true
+        // Moving between displays without resizing is still fine.
+        if plan.resizes && !resizable && action.resizes { throw WindowError.notResizable }
+        let resize = plan.resizes && resizable
 
         let final = try window.withoutEnhancedUserInterface { () throws -> CGRect in
             try apply(plan, to: window, resize: resize)
@@ -79,9 +75,9 @@ public final class WindowManager {
 
         if var history = plan.history {
             history.lastFrame = final
-            remember(history, for: key)
+            histories[key] = history
         } else {
-            forget(key)
+            histories[key] = nil
         }
 
         return WindowActionResult(action: action, previousFrame: current, targetFrame: plan.target,
@@ -93,7 +89,7 @@ public final class WindowManager {
     public func setFrame(_ frame: CGRect, pid: pid_t? = nil) throws {
         guard AXIsProcessTrusted() else { throw WindowError.notTrusted }
         let window = try AXWindow.focused(pid: pid)
-        if window.isFullScreen { throw WindowError.fullScreen }
+        if try window.isFullScreen { throw WindowError.fullScreen }
         try window.withoutEnhancedUserInterface {
             try window.setSize(frame.size)
             try window.setPosition(frame.origin)
@@ -110,7 +106,6 @@ public final class WindowManager {
     /// Forgets all restore frames and cycle positions.
     public func clearHistory() {
         histories.removeAll()
-        order.removeAll()
     }
 
     // MARK: Screens
@@ -133,7 +128,8 @@ public final class WindowManager {
     /// the window fit before it moves (moving a big window to a small display can get it clamped),
     /// and the second fixes apps that limit size to the display the window was on. Finally,
     /// if the app rounded the size (terminals snap to character cells) or enforced a minimum,
-    /// re-anchor to the intended edge.
+    /// re-anchor to the intended edge (except for plans that must not be kept on screen, i.e.
+    /// restore, which goes back exactly where the window was).
     private func apply(_ plan: LayoutPlan, to window: AXWindow, resize: Bool) throws -> CGRect {
         let target = plan.target
         if resize {
@@ -152,24 +148,14 @@ public final class WindowManager {
     }
 
     private func reanchor(_ actual: CGRect, plan: LayoutPlan, window: AXWindow) throws -> CGRect {
-        let wanted = WindowLayout.anchored(size: actual.size, to: plan.target, anchor: plan.anchor,
-                                           within: plan.screen.visibleFrame)
+        // Restore puts the window back exactly, even across displays or larger than the
+        // visible frame: only correct a drift from the target origin, never clamp.
+        let wanted = plan.keepsOnScreen
+            ? WindowLayout.anchored(size: actual.size, to: plan.target, anchor: plan.anchor,
+                                    within: plan.screen.visibleFrame)
+            : CGRect(origin: plan.target.origin, size: actual.size)
         guard abs(wanted.minX - actual.minX) > 0.5 || abs(wanted.minY - actual.minY) > 0.5 else { return actual }
         try window.setPosition(wanted.origin)
         return try window.frame()
-    }
-
-    private func remember(_ history: WindowHistory, for key: WindowKey) {
-        if histories.updateValue(history, forKey: key) == nil {
-            order.append(key)
-            if order.count > historyLimit {
-                histories.removeValue(forKey: order.removeFirst())
-            }
-        }
-    }
-
-    private func forget(_ key: WindowKey) {
-        histories.removeValue(forKey: key)
-        order.removeAll { $0 == key }
     }
 }
