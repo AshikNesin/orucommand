@@ -18,6 +18,7 @@ final class PanelController: NSObject, NSWindowDelegate, NSTextFieldDelegate {
     private let root: PanelMode
     private(set) var mode: PanelMode
     private var modes: [PanelMode] = []
+    private var trim: DispatchWorkItem?
     private var presenter: ResultsPresenter
     private var contentHeight: CGFloat = 0
     private var topEdge: CGFloat = 0
@@ -139,6 +140,12 @@ final class PanelController: NSObject, NSWindowDelegate, NSTextFieldDelegate {
     func hide() {
         guard isVisible else { return }
         window.orderOut(nil)
+        // Hand memory freed by this session (result rows, pictures) back to the system once
+        // the panel has been away for a moment.
+        trim?.cancel()
+        let work = DispatchWorkItem { malloc_zone_pressure_relief(nil, 0) }
+        trim = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: work)
         if mode !== root {
             mode.deactivate()
             mode = root
