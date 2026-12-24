@@ -62,6 +62,10 @@ public struct LayoutPlan: Equatable, Sendable {
     /// History to store once applied (`nil` clears it). Callers should set `lastFrame` to the
     /// frame the window really ended up with.
     public var history: WindowHistory?
+    /// Whether the window may be nudged back onto `screen.visibleFrame` after the app rounds or
+    /// clamps its size. False for restore, which must land exactly on the saved frame even if
+    /// that frame spans two displays or is larger than the visible area.
+    public var keepsOnScreen: Bool = true
 }
 
 /// Pure geometry: from (action, current frame, screens, previous state) to a target frame.
@@ -87,16 +91,20 @@ public enum WindowLayout {
 
         switch action {
         case .restore:
-            guard let history else { throw WindowError.nothingToRestore }
+            // Only while the window is still where the last action left it: once the user has
+            // moved or resized it by hand, the sequence (and its restore frame) is over.
+            guard let history, continuing else { throw WindowError.nothingToRestore }
             var target = history.restoreFrame.integral
             var destination = screen(for: target, in: screens)
+            var exact = true
             if !screens.contains(where: { $0.frame.intersects(target) }) {
                 // The display it came from has gone: bring it back on the current one, same size.
                 destination = source
                 target = centered(size: target.size, in: source.visibleFrame)
+                exact = false
             }
             return LayoutPlan(action: action, target: target, anchor: .topLeft, screen: destination,
-                              resizes: target.size != windowFrame.size, history: nil)
+                              resizes: target.size != windowFrame.size, history: nil, keepsOnScreen: !exact)
 
         case .center:
             let target = centered(size: windowFrame.size, in: source.visibleFrame)

@@ -120,11 +120,35 @@ struct RestoreTests {
         #expect(try s.run(.restore).target == moved)
     }
 
-    @Test func restoreStillWorksAfterAManualMove() throws {
+    @Test func manualMoveEndsTheSequenceSoRestoreHasNothingToDo() throws {
         var s = Session()
         try s.run(.leftHalf)
-        s.frame = rect(30, 60, 700, 780)
+        s.frame = rect(30, 60, 700, 780)  // dragged by hand
+        #expect(throws: WindowError.nothingToRestore) { try s.run(.restore) }
+    }
+
+    @Test func restoreStillRecognisesTheWindowWithinTheRoundingTolerance() throws {
+        var s = Session()
+        try s.run(.leftHalf)
+        s.frame = s.frame.offsetBy(dx: 2, dy: -1)  // within WindowLayout.tolerance
         #expect(try s.run(.restore).target == Fixtures.window)
+    }
+
+    @Test func restoreRecognisesAWindowTheAppRounded() throws {
+        var s = Session()
+        try s.run(.rightHalf) { CGRect(x: $0.minX + 4, y: $0.minY, width: $0.width - 4, height: $0.height - 3) }
+        #expect(try s.run(.restore).target == Fixtures.window)
+    }
+
+    @Test func restoreIsExactEvenAcrossDisplaysOrOffTheVisibleFrame() throws {
+        // Spanning the laptop and the right monitor, and taller than the laptop's visible frame.
+        let spanning = rect(1100, 10, 900, 880)
+        var s = Session(frame: spanning, screens: [Fixtures.laptop, Fixtures.rightMonitor])
+        let tiled = try s.run(.leftHalf)
+        #expect(tiled.keepsOnScreen)
+        let p = try s.run(.restore)
+        #expect(p.target == spanning)
+        #expect(!p.keepsOnScreen)
     }
 
     @Test func restoreAcrossDisplays() throws {
@@ -143,6 +167,49 @@ struct RestoreTests {
         let p = try plan(.restore, rect(0, 25, 720, 800), history: history)
         #expect(p.target == rect(320, 175, 800, 500))
         #expect(p.screen == Fixtures.laptop)
+        #expect(p.keepsOnScreen)
+    }
+}
+
+@Suite("History store")
+struct HistoryStoreTests {
+    let h = WindowHistory(restoreFrame: rect(0, 0, 10, 10))
+
+    @Test func evictsTheLeastRecentlyUsedWindow() {
+        var store = HistoryStore<Int>(limit: 3)
+        store[1] = h
+        store[2] = h
+        store[3] = h
+        store[1] = h  // window 1 used again: now the most recent
+        store[4] = h
+        #expect(store[1] != nil)
+        #expect(store[2] == nil)
+        #expect(store[3] != nil)
+        #expect(store[4] != nil)
+        #expect(store.order == [3, 1, 4])
+    }
+
+    @Test func aWindowInConstantUseIsNeverEvicted() {
+        var store = HistoryStore<Int>(limit: 64)
+        for other in 1...200 {
+            store[0] = h
+            store[other] = h
+        }
+        #expect(store[0] != nil)
+        #expect(store.count == 64)
+    }
+
+    @Test func clearingAKeyRemovesItFromTheOrder() {
+        var store = HistoryStore<Int>(limit: 2)
+        store[1] = h
+        store[2] = h
+        store[1] = nil
+        store[3] = h
+        #expect(store[2] != nil)
+        #expect(store[3] != nil)
+        #expect(store.order == [2, 3])
+        store.removeAll()
+        #expect(store.count == 0 && store.order.isEmpty)
     }
 }
 

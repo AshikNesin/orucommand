@@ -11,6 +11,7 @@ Packages/WindowKit
 │   ├── WindowShortcut.swift       key + modifiers, Carbon key codes and flags
 │   ├── WindowError.swift          typed errors with user-facing messages
 │   ├── WindowManager.swift        public entry point: applies actions to real windows
+│   ├── HistoryStore.swift         per-window restore/cycle state, least-recently-used
 │   ├── Geometry/                  pure: no AX, no AppKit, fully unit-tested
 │   │   ├── ScreenInfo.swift       displays + AppKit ⇄ Accessibility coordinate flip
 │   │   └── WindowLayout.swift     (action, frame, screens, history) → target frame
@@ -63,7 +64,7 @@ target app's window is the one that gets moved. Passing the pid makes this robus
 | `WindowError` | `notTrusted`, `noWindow`, `notResizable`, `fullScreen`, `minimized`, `noOtherDisplay`, `nothingToRestore`, `noScreens`, `accessibility(operation:code:)`. All have an `errorDescription`. |
 | `WindowLayout` | The pure geometry: `plan(_:windowFrame:screens:history:)`, `tile(_:step:in:)`, `anchored(size:to:anchor:within:)`, `centered(size:in:)`, `mapFreely(_:from:to:)`, `screen(for:in:)`, `orderedScreens(_:)`. |
 | `ScreenInfo`, `CoordinateSpace` | Displays in Accessibility coordinates, and the AppKit ⇄ Accessibility flip. |
-| `WindowHistory`, `LayoutPlan`, `Anchor` | The state and plan values passed through `WindowLayout`. |
+| `WindowHistory`, `LayoutPlan`, `Anchor` | The state and plan values passed through `WindowLayout`. `LayoutPlan.keepsOnScreen` says whether the window may be nudged onto the visible frame after an app rounds its size (false for restore). |
 
 ### Permission
 
@@ -117,8 +118,13 @@ with OruKey, so the settings clash warning matters here.
   menu bar.
 - **Restore** goes back to the frame from before the first action of the current sequence. A sequence
   is any run of WindowKit actions that the user hasn't interrupted by moving the window by hand. Restore
-  works across display moves. If the original display has gone, the window comes back centred on the
-  current display at its old size. Calling it with nothing to restore throws `nothingToRestore`.
+  works only while the window is still where the last action left it (within the same 2 pt tolerance
+  used for cycling, and allowing for apps that round their size); once the user has moved or resized
+  it by hand, the sequence is over and restore throws `nothingToRestore`. It also throws that with no
+  history, or when pressed twice. Restore works across display moves and puts the window back exactly,
+  even if the saved frame spans two displays or is bigger than the visible frame: it is never nudged
+  back onto the screen (`LayoutPlan.keepsOnScreen` is false). If the original display has gone, the
+  window comes back centred on the current display at its old size.
 - **Next/previous display** orders displays left to right, then top to bottom, and wraps around.
   A tiled window is tiled the same way on the other display, keeping its cycle position. Any other
   window keeps its size (it shrinks only if it doesn't fit) and its relative place in the free space,
@@ -135,23 +141,35 @@ with OruKey, so the settings clash warning matters here.
 
 1. Find the window: the app's `AXFocusedWindow`, then `AXMainWindow`, then its first standard
    window that isn't minimised. Without a pid it uses the system-wide focused app, falling back to
-   `NSWorkspace.frontmostApplication`. Each AX call times out after 1 s, so a hung app can't freeze
-   the launcher.
+   `NSWorkspace.frontmostApplication`. A pid whose app has quit gives `noWindow` at once, without
+   any AX call.
+   **Timeouts.** On first use WindowKit sets the process-wide AX messaging timeout to 1 s (on the
+   system-wide element, which Apple documents as applying to every element without its own
+   timeout), and sets 1 s on every element it uses as well. Note that the process-wide timeout also
+   applies to the app's other Accessibility calls. A timeout ends the action straight away with
+   `accessibility(operation:code:)` ("The app didn't respond to …", code -25204), so a hung app
+   costs about 1 s, not one timeout per call. 1 s rather than less because heavy windows can take a
+   few hundred milliseconds to lay out after a resize, and those apps are slow, not hung.
 2. Plan with `WindowLayout.plan` (pure).
 3. If the app has `AXEnhancedUserInterface` on, turn it off and put it back afterwards. When it is
    on (VoiceOver and some assistive apps set it), apps animate AX frame changes, which makes the
-   steps below slow and inaccurate.
+   steps below slow and inaccurate. It is put back on every exit path, including errors. After a
+   timeout the "back on" message is sent from a background queue: messages that time out are still
+   delivered in order once the app recovers, so the setting ends up back on without the caller
+   waiting a second timeout.
 4. Set the **size**, then the **position**, then the **size again** only if the app didn't take it.
    The first size makes a window small enough before it moves to a smaller display. The second fixes
    apps that limit size to the display the window was on.
 5. Read the frame back. If the app rounded the size (terminals snap to character cells) or enforced a
    minimum size, move it again so it keeps the intended edge: a right half stays flush right, a
    bottom-right quarter keeps its corner, and a centre third stays centred. The window is kept on the
-   visible frame wherever it fits.
+   visible frame wherever it fits, except after restore, which only corrects drift from the saved
+   origin.
 6. Record the frame the window really ended up with. That way, cycling and restore still recognise
    the window when the app rounded its size.
 
-History is kept per window (an `AXUIElement` compared with `CFEqual`) for the 64 most recent windows.
+History is kept per window (an `AXUIElement` compared with `CFEqual`) for the 64 most recently used
+windows: each action moves its window to the front, and the least recently used one is dropped.
 
 ### Coordinates
 
@@ -183,7 +201,7 @@ terminal's own window. The process that needs Accessibility trust is the termina
 swift test
 ```
 
-There are 53 tests in 9 suites, covering:
+There are 59 tests in 10 suites, covering:
 
 - every action on one display;
 - the Dock on the bottom, left and right, and hidden;
@@ -192,10 +210,16 @@ There are 53 tests in 9 suites, covering:
 - choosing the display and its order;
 - coordinate flips;
 - cycling, including apps that round sizes;
-- restore, including across displays and with a display that has gone;
+- restore, including across displays, frames that span displays, a display that has gone, and
+  ending the sequence when the window is moved by hand;
+- least-recently-used eviction of window history;
 - moving tiled and free windows between displays of different sizes;
 - anchoring when apps round or clamp sizes;
 - the catalogue's ids and shortcuts.
 
 If the build fails inside a restricted sandbox (`sandbox-exec: Operation not permitted`), add
-`--disable-sandbox` to `swift build` and `swift test`.
+`--disable-sandbox` to `swift build` and `swift test`. If the sandbox also forbids writing to
+`.build`, run them outside it.
+
+The Accessibility layer (`AXWindow`, `WindowManager`'s apply step) has no unit tests: it needs a
+trusted process and real windows. Check it by hand with `windowkit-demo`.
