@@ -65,8 +65,9 @@ final class ResultGridView: ResultCanvas, ResultsPresenter {
     /// Whole rows only: a row cut in half at the bottom edge looks broken in a grid.
     override var viewportHeight: CGFloat {
         guard contentHeight > Metrics.maxListHeight, let side = cells.first?.frame.width else { return contentHeight }
-        let rows = floor((Metrics.maxListHeight - Metrics.listPadding * 2 - Metrics.headerHeight) / side)
-        return rows * side + Metrics.headerHeight + Metrics.listPadding * 2
+        let header = headers.isEmpty ? 0 : Metrics.headerHeight
+        let rows = floor((Metrics.maxListHeight - Metrics.listPadding * 2 - header) / side)
+        return rows * side + header + Metrics.listPadding * 2
     }
 
     var preferredHeight: CGFloat { viewportHeight }
@@ -140,7 +141,6 @@ final class ResultGridView: ResultCanvas, ResultsPresenter {
                               x: header.frame.minX, midY: header.frame.midY + 1, maxWidth: header.frame.width)
         }
         guard let side = cells.first?.frame.width else { return }
-        let font = NSFont.systemFont(ofSize: (side * 0.56).rounded())
         for (index, cell) in cells.enumerated() {
             if cell.frame.maxY < rect.minY { continue }
             if cell.frame.minY > rect.maxY { break }
@@ -149,20 +149,15 @@ final class ResultGridView: ResultCanvas, ResultsPresenter {
                 Palette.selection.setFill()
                 NSBezierPath(roundedRect: cell.frame.insetBy(dx: 2, dy: 2), xRadius: 9, yRadius: 9).fill()
             }
-            switch items[index].icon {
-            case .text(let text):
-                let string = NSAttributedString(string: text, attributes: [.font: font])
-                let size = string.size()
-                string.draw(at: NSPoint(x: cell.frame.midX - size.width / 2, y: cell.frame.midY - size.height / 2))
-            default:
-                let size = (side * 0.6).rounded()
-                let target = NSRect(x: cell.frame.midX - size / 2, y: cell.frame.midY - size / 2, width: size, height: size)
-                if let image = IconCache.shared.cached(items[index].icon, size: size) {
-                    image.draw(in: target, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
-                } else {
-                    let frame = cell.frame
-                    IconCache.shared.load(items[index].icon, size: size) { [weak self] _ in self?.invalidate(frame) }
-                }
+            // Emoji are drawn from small cached bitmaps like any other picture: drawing a colour
+            // glyph from the font costs about half a millisecond each, far too slow for a screenful.
+            let size = (side * 0.7).rounded()
+            let target = NSRect(x: (cell.frame.midX - size / 2).rounded(), y: (cell.frame.midY - size / 2).rounded(), width: size, height: size)
+            if let image = IconCache.shared.cached(items[index].icon, size: size) {
+                image.draw(in: target, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+            } else {
+                let frame = cell.frame
+                IconCache.shared.load(items[index].icon, size: size) { [weak self] _ in self?.invalidate(frame) }
             }
         }
     }

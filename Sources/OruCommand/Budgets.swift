@@ -113,6 +113,7 @@ final class BudgetsRun {
             "show_ms": summary(showTimes),
             "key_ms": summary(keyTimes),
             "frame_ms": frame,
+            "launch_marks": app.launchMarks,
             "show_log": showTimes.map { ($0 * 10).rounded() / 10 },
             "key_log": keyLog,
             "apps": app.index.apps.count,
@@ -139,9 +140,15 @@ final class BudgetsRun {
         func write(items: [[String: Data]]) -> Int { changeCount += 1; return changeCount }
     }
 
+    /// Every made-up item comes from the same made-up app, whatever is in front on the real Mac.
+    private final class ScriptedApps: SourceAppProvider {
+        func frontmostApp() -> SourceApp? { SourceApp(bundleID: "com.example.notes", name: "Notes") }
+        func app(bundleID: String) -> SourceApp { SourceApp(bundleID: bundleID, name: nil) }
+    }
+
     static func seedClipboard(count: Int, directory: URL) {
         let pasteboard = ScriptedPasteboard()
-        guard let history = try? ClipboardHistory(directory: directory, pasteboard: pasteboard) else { return }
+        guard let history = try? ClipboardHistory(directory: directory, pasteboard: pasteboard, apps: ScriptedApps()) else { return }
         let words = ["invoice", "meeting", "https://example.com/docs", "release", "budget", "panel", "swift", "window",
                      "thanks", "address", "password hint", "todo", "lorem ipsum dolor sit amet", "42", "function"]
         for index in 0..<count {

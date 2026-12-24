@@ -11,6 +11,10 @@ final class IconCache {
     }
 
     private var images: [Key: NSImage] = [:]
+    /// Emoji pictures in the order they were drawn. There are thousands of emoji and a person
+    /// sees a few screens of them, so only the latest are kept.
+    private var glyphKeys: [Key] = []
+    private static let glyphLimit = 240
     private var waiting: [Key: [(NSImage) -> Void]] = [:]
     private let queue = DispatchQueue(label: "io.nesin.OruCommand.icons", qos: .userInitiated)
     private var generation = 0
@@ -22,6 +26,7 @@ final class IconCache {
 
     func removeAll() {
         images.removeAll()
+        glyphKeys.removeAll()
         generation += 1
     }
 
@@ -45,10 +50,21 @@ final class IconCache {
         queue.async {
             let image = IconCache.render(source, size: size, scale: scale)
             DispatchQueue.main.async {
-                if generation == self.generation { self.images[key] = image }
+                if generation == self.generation {
+                    self.images[key] = image
+                    if case .text = source { self.remember(glyph: key) }
+                }
                 self.waiting.removeValue(forKey: key)?.forEach { $0(image) }
             }
         }
+    }
+
+    private func remember(glyph key: Key) {
+        glyphKeys.append(key)
+        guard glyphKeys.count > IconCache.glyphLimit else { return }
+        let dropped = glyphKeys.prefix(IconCache.glyphLimit / 4)
+        dropped.forEach { images.removeValue(forKey: $0) }
+        glyphKeys.removeFirst(dropped.count)
     }
 
     /// Loads ahead of time so the first frame that shows them is complete.

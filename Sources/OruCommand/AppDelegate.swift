@@ -69,6 +69,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var budgets: BudgetsRun?
     /// When the app index was loaded and the hot key was live, in seconds since the process started.
     private(set) var readyAfter: TimeInterval?
+    /// Where the launch time went, in milliseconds since the process started. For the budgets script.
+    private(set) var launchMarks: [String: Double] = [:]
+
+    private func mark(_ name: String) {
+        launchMarks[name] = Date().timeIntervalSince(AppDelegate.processStart) * 1000
+    }
 
     var dataDirectory: URL {
         options.dataDirectory ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -76,6 +82,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        mark("1 app started")
         let launchedAtLogin = NSAppleEventManager.shared().currentAppleEvent?
             .paramDescriptor(forKeyword: keyAEPropData)?.enumCodeValue == keyAELaunchedAsLogInItem
 
@@ -117,11 +124,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         DebugTools.install(self)
         #endif
 
+        mark("2 panel and hot keys set up")
         index.start { [self] in
+            mark("3 apps indexed")
             launcher.prepare()
+            mark("4 ready")
             readyAfter = Date().timeIntervalSince(AppDelegate.processStart)
-            // After the app is ready, so it costs the launch nothing: the emoji data.
-            DispatchQueue.main.async { self.emoji.mode.load() }
+            // Right after, so it costs the launch nothing: the emoji data, and everything a first
+            // open or a first key press would otherwise set up.
+            DispatchQueue.main.async { [self] in
+                emoji.mode.load()
+                panel.prewarm()
+            }
             if let output = options.budgetsOutput {
                 budgets = BudgetsRun(app: self, output: output)
                 // Started a moment later so the emoji data is in, as it is whenever a person types.
