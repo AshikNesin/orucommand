@@ -19,6 +19,9 @@ final class HotKeyCenter {
     /// record a combination that is currently one of ours.
     var isPaused = false { didSet { if isPaused != oldValue { apply() } } }
 
+    /// Global shortcuts this returns false for are left unregistered.
+    var isEnabled: (String) -> Bool = { _ in true }
+
     private static let signature: OSType = 0x4F727543 // "OruC"
 
     init(registry: ShortcutRegistry) {
@@ -47,7 +50,7 @@ final class HotKeyCenter {
         guard !isPaused else { return }
 
         var number: UInt32 = 1
-        for (id, combo) in registry.globalShortcuts where handlers[id] != nil {
+        for (id, combo) in registry.globalShortcuts where handlers[id] != nil && isEnabled(id) {
             var reference: EventHotKeyRef?
             let status = RegisterEventHotKey(UInt32(combo.keyCode), HotKeyCenter.carbonModifiers(combo.modifiers),
                                              EventHotKeyID(signature: HotKeyCenter.signature, id: number),
@@ -71,6 +74,7 @@ final class HotKeyCenter {
     /// Runs a global shortcut as if its keys were pressed now. For the budgets run and tests.
     func simulatePress(_ id: String) {
         lastPressTime = ProcessInfo.processInfo.systemUptime
+        guard isEnabled(id) else { return }
         handlers[id]?()
     }
 

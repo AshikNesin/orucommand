@@ -145,7 +145,7 @@ final class ResultListView: ResultCanvas, ResultsPresenter {
             if frame.minY > rect.maxY { break }
             switch rows[row] {
             case .header(let title):
-                ResultCanvas.draw(title, attributes: ResultCanvas.attributes(ResultListView.headerFont, .tertiaryLabelColor),
+                ResultCanvas.draw(title, attributes: ResultCanvas.attributes(ResultListView.headerFont, .secondaryLabelColor),
                                   x: Metrics.contentInset, midY: frame.midY + 1, maxWidth: frame.width - Metrics.contentInset * 2)
             case .item(let index):
                 draw(items[index], index: index, in: frame, hint: hints[index].map { (hintPrefix ?? "") + String($0) })

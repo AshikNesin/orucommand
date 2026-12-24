@@ -101,7 +101,7 @@ struct ClipboardPane: View {
                 }
             } footer: {
                 Text("Pinned items are kept until you unpin or delete them. History is stored only on this Mac, in OruCommand's own folder, readable only by you.")
-                    .font(.callout).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
+                    .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading)
             }
             Section {
                 if model.excluded.isEmpty {
@@ -124,7 +124,7 @@ struct ClipboardPane: View {
                 Text("Never record from")
             } footer: {
                 Text("Anything a password manager marks as secret is skipped as well, whichever app it comes from.")
-                    .font(.callout).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
+                    .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading)
             }
             Section {
                 LabeledContent(model.count == 1 ? "1 item stored" : "\(model.count) items stored") {
@@ -143,6 +143,8 @@ struct ClipboardPane: View {
 final class PermissionsModel: ObservableObject {
     private let clipboard: ClipboardFeature
     @Published var accessibility = Accessibility.isGranted
+    @Published var limitedMode = Preferences.shared.limitedMode
+    private var modeObserver: NSObjectProtocol?
     @Published var pasteboard = PasteboardAccessState.notApplicable
     private var observer: NSObjectProtocol?
 
@@ -151,15 +153,20 @@ final class PermissionsModel: ObservableObject {
         // The user grants things in System Settings and comes back: check again then. No polling.
         observer = NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification,
                                                           object: nil, queue: .main) { [weak self] _ in self?.refresh() }
+        modeObserver = NotificationCenter.default.addObserver(forName: Preferences.limitedModeChanged, object: nil, queue: .main) { [weak self] _ in
+            self?.refresh()
+        }
         refresh()
     }
 
     deinit {
+        if let modeObserver { NotificationCenter.default.removeObserver(modeObserver) }
         if let observer { NotificationCenter.default.removeObserver(observer) }
     }
 
     func refresh() {
         accessibility = Accessibility.isGranted
+        limitedMode = Preferences.shared.limitedMode
         pasteboard = clipboard.history?.pasteboardAccess ?? .notApplicable
     }
 
@@ -186,10 +193,18 @@ struct PermissionsPane: View {
     var body: some View {
         Form {
             Section {
-                PermissionRow(
-                    title: "Accessibility", granted: model.accessibility, status: model.accessibility ? "Granted" : "Not granted",
-                    detail: "Needed to move and resize windows, and to paste a clipboard item or emoji straight into the app you were in. Without it those actions tell you what's missing; launching apps, searching and copying all still work.",
-                    button: model.accessibility ? nil : "Grant Access…", action: model.grantAccessibility)
+                if model.limitedMode {
+                    PermissionRow(
+                        title: "Accessibility", granted: nil, status: "Not used",
+                        detail: "Limited access is on, so OruCommand doesn't ask for this: Return copies instead of pasting, and window management is hidden. Change it in General if this Mac lets you allow Accessibility.",
+                        button: nil, action: {})
+                } else {
+                    PermissionRow(
+                        title: "Accessibility", granted: model.accessibility, status: model.accessibility ? "Granted" : "Not granted",
+                        detail: "Needed to move and resize windows, and to paste a clipboard item or emoji straight into the app you were in. Without it those actions tell you what's missing; launching apps, searching and copying all still work."
+                            + (model.accessibility ? "" : " Can't allow it on this Mac? Choose Limited access in General."),
+                        button: model.accessibility ? nil : "Grant Access…", action: model.grantAccessibility)
+                }
             }
             if let status = model.pasteboardStatus {
                 Section {
@@ -214,7 +229,8 @@ struct PermissionsPane: View {
 
 private struct PermissionRow: View {
     let title: String
-    let granted: Bool
+    /// Nil for a permission that isn't in use.
+    let granted: Bool?
     let status: String
     let detail: String
     let button: String?
@@ -223,8 +239,8 @@ private struct PermissionRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Image(systemName: granted ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
-                    .foregroundStyle(granted ? Color.green : Color.orange)
+                Image(systemName: granted == nil ? "minus.circle.fill" : granted == true ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
+                    .foregroundStyle(granted == nil ? Color.secondary : granted == true ? Color.green : Color.orange)
                 Text(title).fontWeight(.medium)
                 Text(status).foregroundStyle(.secondary)
                 Spacer()

@@ -46,7 +46,8 @@ final class ClipboardFeature {
     init(app: AppDelegate) {
         self.app = app
         history = try? ClipboardHistory(directory: app.dataDirectory.appendingPathComponent("Clipboard", isDirectory: true),
-                                        settings: Preferences.shared.clipboardSettings)
+                                        settings: Preferences.shared.clipboardSettings,
+                                        pasteboard: SystemPasteboard(Paster.pasteboard))
         mode = ClipboardMode(history: history, registry: app.registry)
         mode.openPermissions = { [weak app] in app?.showSettings(tab: "permissions") }
         if Preferences.shared.clipboardPaused { history?.pause() }
@@ -193,10 +194,13 @@ final class ClipboardMode: PanelMode {
         extras[ShortcutID.clipboardDelete] = ItemAction(title: "Delete", after: .refresh) { [weak self] _ in
             try? self?.history?.delete(id)
         }
+        // In limited mode nothing can be pasted for the user, so Return copies and that is all.
+        let limited = Preferences.shared.limitedMode
+        let copy = ItemAction(title: "Copy") { [weak self] _ in self?.copy(id, thenPaste: false) }
         return ResultItem(
             id: "clip:\(id)", title: row.preview, kind: source, icon: icon,
-            primary: ItemAction(title: "Paste") { [weak self] _ in self?.copy(id, thenPaste: true) },
-            secondary: ItemAction(title: "Copy") { [weak self] _ in self?.copy(id, thenPaste: false) },
+            primary: limited ? copy : ItemAction(title: "Paste") { [weak self] _ in self?.copy(id, thenPaste: true) },
+            secondary: limited ? nil : copy,
             extras: extras, learns: false, badgeSymbol: row.isPinned ? "pin.fill" : nil)
     }
 

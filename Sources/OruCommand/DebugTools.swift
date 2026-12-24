@@ -69,6 +69,71 @@ enum DebugTools {
                 app.registry.set(nil, for: definition.id)
             }
         case "resetshortcuts": app.registry.resetAll()
+        case "pb":
+            // pb text|url|file|concealed|transient <value>, pb image <width> <height>: a copy made by "another app"
+            // on the test pasteboard.
+            let words = argument.split(separator: " ", maxSplits: 1).map(String.init)
+            let value = words.count > 1 ? words[1] : ""
+            let pasteboard = Paster.pasteboard
+            pasteboard.clearContents()
+            switch words.first {
+            case "text": pasteboard.setString(value, forType: .string)
+            case "url":
+                pasteboard.declareTypes([.URL, .string], owner: nil)
+                pasteboard.setString(value, forType: .URL)
+                pasteboard.setString(value, forType: .string)
+            case "file": pasteboard.writeObjects([URL(fileURLWithPath: value) as NSURL])
+            case "concealed", "transient":
+                let marker = NSPasteboard.PasteboardType(words.first == "concealed" ? "org.nspasteboard.ConcealedType" : "org.nspasteboard.TransientType")
+                pasteboard.declareTypes([.string, marker], owner: nil)
+                pasteboard.setString(value, forType: .string)
+                pasteboard.setData(Data(), forType: marker)
+            case "source":
+                // pb source <bundle id> <text>: a copy that names the app it came from.
+                let parts = value.split(separator: " ", maxSplits: 1).map(String.init)
+                let marker = NSPasteboard.PasteboardType("org.nspasteboard.source")
+                pasteboard.declareTypes([.string, marker], owner: nil)
+                pasteboard.setString(parts.count > 1 ? parts[1] : "", forType: .string)
+                pasteboard.setString(parts.first ?? "", forType: marker)
+            case "image":
+                let sizes = value.split(separator: " ").compactMap { Int($0) }
+                let size = NSSize(width: sizes.first ?? 64, height: sizes.count > 1 ? sizes[1] : 64)
+                let image = NSImage(size: size, flipped: false) { rect in
+                    NSGradient(starting: .systemOrange, ending: .systemPurple)?.draw(in: rect, angle: 45)
+                    return true
+                }
+                if let tiff = image.tiffRepresentation, let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) {
+                    pasteboard.setData(png, forType: .png)
+                }
+            default: break
+            }
+            _ = app.clipboard.history?.checkNow()
+        case "snapwindow":
+            // The Settings window (title bar included) drawn off screen, for when the screen can't be captured.
+            guard let window = NSApp.windows.first(where: { $0.isVisible && !($0 is NSPanel) }),
+                  let view = window.contentView?.superview ?? window.contentView,
+                  let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
+            view.cacheDisplay(in: view.bounds, to: rep)
+            try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: argument))
+        case "limited":
+            // Through the Settings picker's own model when the window is open, as a click would.
+            Preferences.shared.limitedMode = argument == "on"
+        case "toolbar":
+            // toolbar <n>: preferredContentSize and frame of the settings window, for checking it follows its content.
+            break
+        case "clearnow": app.clipboard.clear()
+        case "clearconfirm":
+            // Shows the real confirmation for a moment, then cancels it.
+            let timer = Timer(timeInterval: 2.5, repeats: false) { _ in NSApp.abortModal() }
+            RunLoop.main.add(timer, forMode: .common)
+            app.clipboard.clearWithConfirmation()
+        case "pref":
+            // pref <key> <int|string>
+            let words = argument.split(separator: " ", maxSplits: 1).map(String.init)
+            guard words.count == 2 else { return }
+            if let number = Int(words[1]) { UserDefaults.standard.set(number, forKey: words[0]) } else { UserDefaults.standard.set(words[1], forKey: words[0]) }
+            app.clipboard.applySettings()
+            app.emoji.mode.skinToneChanged()
         case "material":
             // material <name> [light tint alpha] [dark tint alpha]: for trying looks on screen.
             let words = argument.split(separator: " ").map(String.init)
@@ -107,6 +172,14 @@ enum DebugTools {
             state["clashes"] = app.registry.clashes()
             state["shortcuts"] = Dictionary(uniqueKeysWithValues: app.registry.definitions.map { ($0.id, app.registry.combo(for: $0.id)?.display ?? "") })
             state["failedHotKeys"] = Array(app.hotKeys.failed)
+            state["accessibility"] = Accessibility.isGranted
+            state["toast"] = Toast.shared.lastMessage
+            state["clipboardCount"] = (try? app.clipboard.history?.count()) ?? -1
+            state["clipboardPaused"] = app.clipboard.isPaused
+            state["pasteboard"] = ["string": Paster.pasteboard.string(forType: .string) ?? "",
+                                   "types": (Paster.pasteboard.types ?? []).map(\.rawValue)]
+            state["frontApp"] = NSWorkspace.shared.frontmostApplication?.localizedName ?? ""
+            state["running"] = NSWorkspace.shared.runningApplications.compactMap(\.localizedName)
             if let data = try? JSONSerialization.data(withJSONObject: state, options: [.prettyPrinted, .sortedKeys]) {
                 try? data.write(to: URL(fileURLWithPath: argument), options: .atomic)
             }

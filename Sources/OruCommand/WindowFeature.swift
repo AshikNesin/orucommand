@@ -34,6 +34,8 @@ final class WindowFeature {
                                       scope: .global, defaultCombo: enabledByDefault.contains(item.action) ? combo : nil)
         }
 
+    static func owns(shortcut id: String) -> Bool { id.hasPrefix("window.") }
+
     func registerHotKeys(_ hotKeys: HotKeyCenter) {
         for item in WindowAction.catalogue {
             // From a hot key there is no panel, so the window is whichever has the keyboard.
@@ -58,7 +60,7 @@ final class WindowFeature {
     func commands() -> [Command] {
         var commands = [
             Command(id: "window", title: "Window Management", aliases: ["win", "Arrange windows", "Tile"], symbol: "macwindow",
-                    actionTitle: "Open", after: .stay) { [weak self] context in
+                    actionTitle: "Open", after: .stay, isAvailable: { !Preferences.shared.limitedMode }) { [weak self] context in
                 guard let self else { return }
                 context.panel.enter(self.mode)
             },
@@ -68,7 +70,8 @@ final class WindowFeature {
             commands.append(Command(
                 id: "window." + item.id, title: item.displayName,
                 aliases: ["Window " + item.displayName] + item.keywords.filter { $0 != "window" },
-                symbol: WindowMode.symbol(for: action), kind: "Window", actionTitle: "Apply") { [weak self] context in
+                symbol: WindowMode.symbol(for: action), kind: "Window", actionTitle: "Apply",
+                isAvailable: { !Preferences.shared.limitedMode }) { [weak self] context in
                 self?.perform(action, pid: context.previousApp?.processIdentifier)
             })
         }
@@ -83,6 +86,7 @@ final class WindowMode: PanelMode {
     let symbol = "macwindow"
     let placeholder = "Arrange the front window"
     let layout = PanelLayout.list
+    var isEnabled: Bool { !Preferences.shared.limitedMode }
 
     private let registry: ShortcutRegistry
     private let candidates: [Candidate]

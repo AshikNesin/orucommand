@@ -26,6 +26,13 @@ move `OruCommand.app` to Applications. Requires macOS 13 or later, Apple Silicon
 
 OruCommand has no Dock icon and no menu bar icon (you can turn one on in Settings).
 
+### On a Mac where you can't allow Accessibility
+
+On a managed work laptop you may not be allowed to turn Accessibility on. In Settings → General,
+set **This Mac** to **Limited access**. OruCommand then never asks for it: `↩` copies a clipboard
+item or emoji instead of pasting it (press `⌘V` yourself), and window management is hidden along
+with its shortcuts. Launching, clipboard history and emoji search work the same.
+
 ## What it does
 
 | Type | To |

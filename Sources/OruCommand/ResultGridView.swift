@@ -64,10 +64,14 @@ final class ResultGridView: ResultCanvas, ResultsPresenter {
 
     /// Whole rows only: a row cut in half at the bottom edge looks broken in a grid.
     override var viewportHeight: CGFloat {
-        guard contentHeight > Metrics.maxListHeight, let side = cells.first?.frame.width else { return contentHeight }
-        let header = headers.isEmpty ? 0 : Metrics.headerHeight
-        let rows = floor((Metrics.maxListHeight - Metrics.listPadding * 2 - header) / side)
-        return rows * side + header + Metrics.listPadding * 2
+        guard contentHeight > Metrics.maxListHeight else { return contentHeight }
+        var height = Metrics.listPadding
+        for start in rowStarts {
+            let bottom = cells[start].frame.maxY + Metrics.listPadding
+            if bottom > Metrics.maxListHeight { break }
+            height = bottom
+        }
+        return height
     }
 
     var preferredHeight: CGFloat { viewportHeight }
@@ -137,7 +141,7 @@ final class ResultGridView: ResultCanvas, ResultsPresenter {
 
     override func drawContent(in rect: NSRect) {
         for header in headers where header.frame.intersects(rect) {
-            ResultCanvas.draw(header.title, attributes: ResultCanvas.attributes(ResultGridView.headerFont, .tertiaryLabelColor),
+            ResultCanvas.draw(header.title, attributes: ResultCanvas.attributes(ResultGridView.headerFont, .secondaryLabelColor),
                               x: header.frame.minX, midY: header.frame.midY + 1, maxWidth: header.frame.width)
         }
         guard let side = cells.first?.frame.width else { return }
@@ -151,7 +155,7 @@ final class ResultGridView: ResultCanvas, ResultsPresenter {
             }
             // Emoji are drawn from small cached bitmaps like any other picture: drawing a colour
             // glyph from the font costs about half a millisecond each, far too slow for a screenful.
-            let size = (side * 0.7).rounded()
+            let size = (side * 0.8).rounded()
             let target = NSRect(x: (cell.frame.midX - size / 2).rounded(), y: (cell.frame.midY - size / 2).rounded(), width: size, height: size)
             if let image = IconCache.shared.cached(items[index].icon, size: size) {
                 image.draw(in: target, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)

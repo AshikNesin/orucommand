@@ -22,9 +22,11 @@ enum Paster {
     /// Marks pasteboard writes as OruCommand's own, so clipboard history doesn't record them.
     static let ownWriteType = NSPasteboard.PasteboardType("app.orucommand.clipboardkit.own-write")
 
+    /// The real clipboard, unless a test asked for a private one.
+    static var pasteboard = NSPasteboard.general
+
     /// Puts text on the clipboard without it entering clipboard history.
     static func copy(_ text: String) {
-        let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
         pasteboard.declareTypes([.string, ownWriteType], owner: nil)
         pasteboard.setString(text, forType: .string)

@@ -20,6 +20,18 @@ final class Preferences: ShortcutStorage {
         set { defaults.set(newValue, forKey: "showsMenuBarIcon") }
     }
 
+    /// For a Mac where the user can't allow Accessibility (a managed work laptop). Everything that
+    /// needs it is left out: window management is hidden and Return copies instead of pasting.
+    var limitedMode: Bool {
+        get { defaults.bool(forKey: "limitedMode") }
+        set {
+            defaults.set(newValue, forKey: "limitedMode")
+            NotificationCenter.default.post(name: Preferences.limitedModeChanged, object: nil)
+        }
+    }
+
+    static let limitedModeChanged = Notification.Name("io.nesin.OruCommand.limitedModeChanged")
+
     var hasLaunchedBefore: Bool {
         get { defaults.bool(forKey: "hasLaunchedBefore") }
         set { defaults.set(newValue, forKey: "hasLaunchedBefore") }
@@ -36,6 +48,8 @@ struct LaunchOptions {
     var budgetsQuick = false
     /// Fill the clipboard history in the data folder with this many made-up items, then quit.
     var seedClipboard: Int?
+    /// Use a private named pasteboard instead of the real clipboard, so tests never touch it.
+    var pasteboardName: String?
     /// Don't show the panel when the app starts.
     var startsHidden = false
 
@@ -47,6 +61,7 @@ struct LaunchOptions {
             case "--budgets": budgetsOutput = iterator.next()
             case "--budgets-quick": budgetsQuick = true
             case "--seed-clipboard": seedClipboard = iterator.next().flatMap { Int($0) }
+            case "--pasteboard": pasteboardName = iterator.next()
             case "--hidden": startsHidden = true
             default: break
             }
@@ -90,6 +105,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             BudgetsRun.seedClipboard(count: count, directory: dataDirectory.appendingPathComponent("Clipboard", isDirectory: true))
             exit(0)
         }
+        if let name = options.pasteboardName { Paster.pasteboard = NSPasteboard(name: NSPasteboard.Name(name)) }
         KeyCombo.installLayoutNames()
         registry = ShortcutRegistry(storage: Preferences.shared)
         registry.register(AppDelegate.shellShortcuts + ClipboardFeature.shortcuts + EmojiFeature.shortcuts + WindowFeature.shortcuts)
@@ -115,6 +131,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             hotKeys.on(shortcut) { [weak self] in self?.panel.toggle(in: mode) }
         }
         windows.registerHotKeys(hotKeys)
+        // In limited mode the window shortcuts aren't registered at all, so the keys stay free for other apps.
+        hotKeys.isEnabled = { id in !(Preferences.shared.limitedMode && WindowFeature.owns(shortcut: id)) }
+        NotificationCenter.default.addObserver(forName: Preferences.limitedModeChanged, object: nil, queue: .main) { [weak self] _ in
+            self?.hotKeys.apply()
+            if self?.panel.isVisible == true { self?.panel.hide() }
+        }
         launcher.add(clipboard.commands() + emoji.commands() + windows.commands())
         hotKeys.apply()
 
@@ -133,6 +155,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // Right after, so it costs the launch nothing: the emoji data, and everything a first
             // open or a first key press would otherwise set up.
             DispatchQueue.main.async { [self] in
+                // The first permission check talks to the system and takes tens of milliseconds.
+                _ = Accessibility.isGranted
                 emoji.mode.load()
                 panel.prewarm()
             }

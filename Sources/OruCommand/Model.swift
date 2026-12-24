@@ -81,6 +81,9 @@ protocol PanelMode: AnyObject {
     var symbol: String { get }
     var placeholder: String { get }
     var layout: PanelLayout { get }
+    /// False while the mode can't be used (window management in limited mode): its keyword and
+    /// shortcut then do nothing.
+    var isEnabled: Bool { get }
     /// Text for an empty result list.
     func emptyMessage(for query: String) -> String
     /// The quiet text at the left of the footer.
@@ -92,6 +95,7 @@ protocol PanelMode: AnyObject {
 }
 
 extension PanelMode {
+    var isEnabled: Bool { true }
     func footerNote(for query: String, selected: ResultItem?) -> String { "" }
     func activate(reload: @escaping () -> Void) {}
     func deactivate() {}

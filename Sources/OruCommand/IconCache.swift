@@ -115,7 +115,7 @@ final class IconCache {
                                       width: drawn.width, height: drawn.height))
             }
         case .text(let text):
-            let string = NSAttributedString(string: text, attributes: [.font: NSFont.systemFont(ofSize: size * 0.8)])
+            let string = NSAttributedString(string: text, attributes: [.font: NSFont.systemFont(ofSize: size * 0.7)])
             let bounds = string.size()
             string.draw(at: NSPoint(x: (size - bounds.width) / 2, y: (size - bounds.height) / 2))
         case .symbol:

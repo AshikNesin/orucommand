@@ -110,6 +110,7 @@ final class PanelController: NSObject, NSWindowDelegate, NSTextFieldDelegate {
 
     /// For a mode's own global shortcut: opens straight in it, or closes if it is showing.
     func toggle(in mode: PanelMode) {
+        guard mode.isEnabled else { return }
         if isVisible, self.mode === mode { hide() } else if isVisible { enter(mode) } else { show(in: mode) }
     }
 
@@ -345,7 +346,7 @@ final class PanelController: NSObject, NSWindowDelegate, NSTextFieldDelegate {
     private func enterModeForTypedKeyword() -> Bool {
         guard mode === root else { return false }
         let typed = query.trimmingCharacters(in: .whitespaces).lowercased()
-        guard !typed.isEmpty, let match = modes.first(where: { $0.keyword == typed }) else { return false }
+        guard !typed.isEmpty, let match = modes.first(where: { $0.keyword == typed && $0.isEnabled }) else { return false }
         enter(match)
         return true
     }

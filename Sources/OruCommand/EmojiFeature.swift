@@ -63,6 +63,7 @@ final class EmojiMode: PanelMode {
     /// open is instant, and again here in case the mode is opened before that finished.
     func load() {
         guard index == nil else { return }
+        watchLimitedMode()
         let url = Bundle.main.url(forResource: "emoji", withExtension: "tsv") ?? EmojiIndex.bundledDataURL
         guard let url else { return }
         index = try? EmojiIndex(contentsOf: url, availability: .systemCached(in: directory))
@@ -72,6 +73,16 @@ final class EmojiMode: PanelMode {
     func activate(reload: @escaping () -> Void) { load() }
 
     func skinToneChanged() { groups = nil }
+
+    private var observer: NSObjectProtocol?
+
+    /// The rows are cached with their actions, which differ in limited mode.
+    private func watchLimitedMode() {
+        guard observer == nil else { return }
+        observer = NotificationCenter.default.addObserver(forName: Preferences.limitedModeChanged, object: nil, queue: .main) { [weak self] _ in
+            self?.groups = nil
+        }
+    }
 
     func emptyMessage(for query: String) -> String {
         index == nil ? "The emoji data is missing from this build." : "No emoji match “\(query)”"
@@ -107,10 +118,12 @@ final class EmojiMode: PanelMode {
     private func item(_ match: EmojiMatch) -> ResultItem { item(match, prefix: "emoji:") }
 
     private func item(_ match: EmojiMatch, prefix: String) -> ResultItem {
-        ResultItem(
+        let limited = Preferences.shared.limitedMode
+        let copy = ItemAction(title: "Copy") { [weak self] _ in self?.use(match, thenPaste: false) }
+        return ResultItem(
             id: prefix + String(match.emoji.id), title: match.emoji.name, icon: .text(match.string),
-            primary: ItemAction(title: "Paste") { [weak self] _ in self?.use(match, thenPaste: true) },
-            secondary: ItemAction(title: "Copy") { [weak self] _ in self?.use(match, thenPaste: false) },
+            primary: limited ? copy : ItemAction(title: "Paste") { [weak self] _ in self?.use(match, thenPaste: true) },
+            secondary: limited ? nil : copy,
             learns: false)
     }
 

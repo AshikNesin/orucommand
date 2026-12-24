@@ -7,6 +7,7 @@ import SwiftUI
 final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     private let tabs = NSTabViewController()
     private var identifiers: [String] = []
+    private var sizeObservations: [NSKeyValueObservation] = []
     let shortcuts: ShortcutsModel
 
     init(app: AppDelegate) {
@@ -34,6 +35,21 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: title)
         tabs.addTabViewItem(item)
         identifiers.append(id)
+        // A pane can grow or shrink while it is showing (a footnote changes); the tab controller
+        // only sizes the window when the tab changes, so follow along here.
+        sizeObservations.append(controller.observe(\.preferredContentSize) { [weak self] controller, _ in
+            DispatchQueue.main.async { self?.fit(to: controller) }
+        })
+    }
+
+    private func fit(to controller: NSViewController) {
+        guard let window, window.isVisible, tabs.tabViewItems[tabs.selectedTabViewItemIndex].viewController === controller else { return }
+        let wanted = window.frameRect(forContentRect: NSRect(origin: .zero, size: controller.preferredContentSize)).size
+        guard wanted.height > 100, abs(wanted.height - window.frame.height) > 0.5 else { return }
+        var frame = window.frame
+        frame.origin.y += frame.height - wanted.height
+        frame.size.height = wanted.height
+        window.setFrame(frame, display: true, animate: false)
     }
 
     func show(tab: String?) {
@@ -64,8 +80,17 @@ final class GeneralModel: ObservableObject {
     @Published var launchesAtLogin = SMAppService.mainApp.status == .enabled
     @Published var loginNote: String?
     @Published var showsMenuBarIcon = Preferences.shared.showsMenuBarIcon
+    @Published var limitedMode = Preferences.shared.limitedMode
 
-    init(app: AppDelegate) { self.app = app }
+    private var observer: NSObjectProtocol?
+
+    init(app: AppDelegate) {
+        self.app = app
+        observer = NotificationCenter.default.addObserver(forName: Preferences.limitedModeChanged, object: nil, queue: .main) { [weak self] _ in
+            guard let self, self.limitedMode != Preferences.shared.limitedMode else { return }
+            self.limitedMode = Preferences.shared.limitedMode
+        }
+    }
 
     func setLaunchAtLogin(_ wanted: Bool) {
         do {
@@ -81,6 +106,11 @@ final class GeneralModel: ObservableObject {
         Preferences.shared.showsMenuBarIcon = wanted
         showsMenuBarIcon = wanted
         app?.updateStatusItem()
+    }
+
+    func setLimitedMode(_ wanted: Bool) {
+        Preferences.shared.limitedMode = wanted
+        limitedMode = wanted
     }
 
     func refresh() {
@@ -111,7 +141,22 @@ struct GeneralPane: View {
                 Text("OruCommand runs in the background with no Dock icon. Press \(model.toggleShortcut) to open it; type “settings” there to come back here.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading)
+            }
+            Section {
+                Picker("This Mac", selection: Binding(get: { model.limitedMode }, set: model.setLimitedMode)) {
+                    Text("Full access").tag(false)
+                    Text("Limited access").tag(true)
+                }
+            } footer: {
+                Text(model.limitedMode
+                     ? "For a Mac where you can't allow Accessibility, such as a managed work laptop. Return copies instead of pasting, and window management is hidden. Everything else works the same."
+                     : "Choose Limited access on a Mac where you can't allow Accessibility, such as a managed work laptop.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading)
             }
             Section {
                 SkinTonePicker(changed: model.skinToneChanged)
@@ -141,7 +186,15 @@ final class ShortcutsModel: ObservableObject {
         self.registry = registry
         self.hotKeys = hotKeys
         registry.observe { [weak self] in self?.revision += 1 }
+        observer = NotificationCenter.default.addObserver(forName: Preferences.limitedModeChanged, object: nil, queue: .main) { [weak self] _ in
+            self?.revision += 1
+        }
     }
+
+    private var observer: NSObjectProtocol?
+
+    /// Shortcuts for things limited mode hides are hidden too.
+    private func isShown(_ id: String) -> Bool { !(Preferences.shared.limitedMode && WindowFeature.owns(shortcut: id)) }
 
     struct Group: Identifiable {
         let id: String
@@ -151,7 +204,7 @@ final class ShortcutsModel: ObservableObject {
     var groups: [Group] {
         var order: [String] = []
         var byGroup: [String: [ShortcutDefinition]] = [:]
-        for definition in registry.definitions where !definition.isFixed {
+        for definition in registry.definitions where !definition.isFixed && isShown(definition.id) {
             if byGroup[definition.group] == nil { order.append(definition.group) }
             byGroup[definition.group, default: []].append(definition)
         }
@@ -165,7 +218,7 @@ final class ShortcutsModel: ObservableObject {
     /// What is wrong with a shortcut as it stands, to show under its row.
     func warning(for definition: ShortcutDefinition) -> String? {
         guard let combo = registry.combo(for: definition.id) else { return nil }
-        if let others = registry.clashes()[definition.id], !others.isEmpty {
+        if let others = registry.clashes()[definition.id]?.filter(isShown), !others.isEmpty {
             let names = others.compactMap { registry.definition($0)?.title }.map { "“\($0)”" }
             return "Also used by " + ListFormatter.localizedString(byJoining: names) + "."
         }
