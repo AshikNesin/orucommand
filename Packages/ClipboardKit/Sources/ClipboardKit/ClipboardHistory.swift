@@ -30,9 +30,22 @@ public final class ClipboardHistory: @unchecked Sendable {
     private var timer: DispatchSourceTimer?
     private var lastPrune: Date = .distantPast
     private var _revision = 0
+    /// Incremented by ``clearAll(includingPinned:)``; a capture prepared under an older value is dropped.
+    private var generation = 0
+    /// Apps that were frontmost since the previous check, earliest first, without duplicates.
+    private var recentApps: [SourceApp] = []
+    /// The app frontmost now, as last reported by the activation observer.
+    private var currentApp: SourceApp?
 
     /// Serialises pasteboard checks (the timer and ``checkNow()``).
     private let pollLock = NSLock()
+    /// Held for every use of the pasteboard (a whole check's reads, or a write), so it is never
+    /// used from two threads at once. Lock order: `pasteboardLock`, then `stateLock`.
+    private let pasteboardLock = NSLock()
+    private var activationObservation: AnyObject?
+
+    /// Keeps the activation list bounded if nothing checks the pasteboard for a long time.
+    private static let recentAppsLimit = 64
 
     /// Opens (or creates) the history in `directory`. The folder is created with owner-only
     /// permissions if needed. Monitoring does not start until ``startMonitoring()``.
@@ -58,11 +71,19 @@ public final class ClipboardHistory: @unchecked Sendable {
         self.now = now
         self._settings = settings
         self.lastChangeCount = pasteboard.changeCount
+        activationObservation = apps.observeActivations { [weak self] app in self?.noteActivation(app) }
+        // Seed the list only when activations are tracked; otherwise this value would go stale
+        // and the app in front at each check is used instead.
+        if activationObservation != nil, let front = apps.frontmostApp() {
+            currentApp = front
+            recentApps = [front]
+        }
         try? prune(force: true)
     }
 
     deinit {
         timer?.cancel()
+        activationObservation = nil
     }
 
     // MARK: Settings and state
@@ -101,6 +122,7 @@ public final class ClipboardHistory: @unchecked Sendable {
         defer { stateLock.unlock() }
         guard timer == nil else { return }
         lastChangeCount = pasteboard.changeCount
+        resetRecentApps()
         let interval = max(0.1, _settings.pollInterval)
         let timer = DispatchSource.makeTimerSource(queue: queue)
         timer.schedule(deadline: .now() + interval, repeating: interval,
@@ -128,6 +150,7 @@ public final class ClipboardHistory: @unchecked Sendable {
         withState {
             _paused = false
             lastChangeCount = pasteboard.changeCount
+            resetRecentApps()
         }
     }
     public var isPaused: Bool { withState { _paused } }
@@ -139,17 +162,71 @@ public final class ClipboardHistory: @unchecked Sendable {
         pollLock.lock()
         defer { pollLock.unlock() }
 
-        let (settings, proceed): (ClipboardSettings, CaptureOutcome?) = withState {
-            let count = pasteboard.changeCount
-            if count == lastChangeCount { return (_settings, .unchanged) }
-            lastChangeCount = count
-            if _paused { return (_settings, .skippedPaused) }
-            return (_settings, nil)
+        // Every app that was in front since the previous check, since the copy could have been
+        // made in any of them.
+        var candidates = takeRecentApps()
+        for _ in 0..<3 {
+            switch readPasteboard(candidates: &candidates) {
+            case .done(let outcome):
+                return outcome
+            case .changedDuringRead:
+                // Another app wrote while we were reading, so the content may not match the
+                // types we checked. Discard it and check the new item from the start.
+                continue
+            case .read(let raw, let origin, let settings, let generation):
+                return store(raw, origin: origin, settings: settings, generation: generation)
+            }
         }
-        if let proceed { return proceed }
+        // Still changing; make sure the next tick looks again.
+        withState { lastChangeCount = Self.unknownChangeCount }
+        return .failed("the pasteboard kept changing while it was read")
+    }
 
-        let result = ClipReader.read(from: pasteboard, apps: apps, settings: settings,
-                                     existingID: { store.existingID(hash: $0) })
+    private static let unknownChangeCount = Int.min
+
+    private enum ReadStep {
+        case done(CaptureOutcome)
+        case changedDuringRead
+        case read(ClipReader.Raw, ClipReader.Origin, ClipboardSettings, generation: Int)
+    }
+
+    /// The part of a check that touches the pasteboard, all under `pasteboardLock`.
+    private func readPasteboard(candidates: inout [SourceApp]) -> ReadStep {
+        pasteboardLock.lock()
+        defer { pasteboardLock.unlock() }
+        let (count, settings, generation, early): (Int, ClipboardSettings, Int, CaptureOutcome?) = withState {
+            let count = pasteboard.changeCount
+            if count == lastChangeCount { return (count, _settings, generation, .unchanged) }
+            lastChangeCount = count
+            if _paused { return (count, _settings, generation, .skippedPaused) }
+            return (count, _settings, generation, nil)
+        }
+        if let early { return .done(early) }
+
+        // Apps activated during a retry, and the app in front now (the only candidate when the
+        // provider can't report activations).
+        for app in takeRecentApps() + [apps.frontmostApp()].compactMap({ $0 }) where !candidates.contains(app) {
+            candidates.append(app)
+        }
+        let result = ClipReader.readRaw(from: pasteboard, candidates: candidates, settings: settings)
+        if pasteboard.changeCount != count { return .changedDuringRead }
+        switch result {
+        case .skipped(let outcome): return .done(outcome)
+        case .raw(let raw, let origin): return .read(raw, origin, settings, generation: generation)
+        }
+    }
+
+    /// The slow part of a check (naming the app, hashing, decoding, storing), without the
+    /// pasteboard lock.
+    private func store(_ raw: ClipReader.Raw, origin: ClipReader.Origin, settings: ClipboardSettings,
+                       generation: Int) -> CaptureOutcome {
+        let source: SourceApp
+        switch origin {
+        case .marker(let bundleID): source = apps.app(bundleID: bundleID)
+        case .app(let app): source = app
+        }
+        let result = ClipReader.prepare(raw, source: source, settings: settings,
+                                        existingID: { store.existingID(hash: $0) })
         do {
             switch result {
             case .skipped(let outcome):
@@ -162,7 +239,14 @@ public final class ClipboardHistory: @unchecked Sendable {
                 // Deleted in the meantime; fall back to a fresh read next time.
                 return .failed("item vanished")
             case .clip(let clip):
-                let (id, isNew) = try store.insert(clip, at: now())
+                // Checked under the store lock, so a clear that started after this clip was read
+                // can't be undone by inserting it afterwards.
+                guard let inserted = try store.insert(clip, at: now(), shouldInsert: {
+                    withState { self.generation == generation }
+                }) else {
+                    return .failed("history was cleared while the item was being recorded")
+                }
+                let (id, isNew) = inserted
                 notify(isNew ? .added(id) : .movedToTop(id))
                 try? prune(force: false, settings: settings)
                 return isNew ? .recorded(id) : .movedToTop(id)
@@ -170,6 +254,31 @@ public final class ClipboardHistory: @unchecked Sendable {
         } catch {
             return .failed(String(describing: error))
         }
+    }
+
+    // MARK: Front app tracking
+
+    private func noteActivation(_ app: SourceApp) {
+        withState {
+            currentApp = app
+            guard !recentApps.contains(app) else { return }
+            recentApps.append(app)
+            if recentApps.count > Self.recentAppsLimit { recentApps.remove(at: 1) }
+        }
+    }
+
+    /// Returns the apps frontmost since the last call and starts a new list with the app in front now.
+    private func takeRecentApps() -> [SourceApp] {
+        withState {
+            let apps = recentApps
+            resetRecentApps()
+            return apps
+        }
+    }
+
+    /// Must be called with the state lock held.
+    private func resetRecentApps() {
+        recentApps = currentApp.map { [$0] } ?? []
     }
 
     private func poll() {
@@ -218,6 +327,8 @@ public final class ClipboardHistory: @unchecked Sendable {
 
     /// Deletes all history and its image files. With `includingPinned: false`, pinned items stay.
     public func clearAll(includingPinned: Bool = true) throws {
+        // Before clearing: a capture already in flight sees the change and drops its item.
+        withState { generation += 1 }
         try store.clear(includingPinned: includingPinned)
         notify(.cleared)
     }
@@ -240,11 +351,14 @@ public final class ClipboardHistory: @unchecked Sendable {
     /// marked so it is not recorded again. Call on the main thread.
     public func copyToPasteboard(_ id: ClipboardItemID) throws {
         guard let item = try store.item(id: id) else { throw ClipboardError.itemNotFound(id) }
+        // Built (including reading an image file) before taking the pasteboard lock.
         let items = try pasteboardItems(for: item.content)
+        pasteboardLock.lock()
         withState {
             // Holding the state lock means a monitor tick sees the new change count as already seen.
             lastChangeCount = pasteboard.write(items: items)
         }
+        pasteboardLock.unlock()
         if try store.touch(id: id, at: now()) { notify(.movedToTop(id)) }
     }
 
@@ -273,12 +387,13 @@ public final class ClipboardHistory: @unchecked Sendable {
             item[PasteboardTypes.url] = Data(link.utf8)
             return [item]
         case .image(let fileURL, _, _):
-            guard let png = try? Data(contentsOf: fileURL) else {
+            // PNG only: making a TIFF too would mean decoding and re-encoding the image on the
+            // main thread. Apps that read images from the pasteboard accept PNG.
+            guard let png = try? Data(contentsOf: fileURL, options: .mappedIfSafe) else {
                 throw ClipboardError.contentMissing(fileURL.lastPathComponent)
             }
             var item = marker
             item[PasteboardTypes.png] = png
-            if let tiff = ImageProcessing.tiff(fromPNG: png) { item[PasteboardTypes.tiff] = tiff }
             return [item]
         case .files(let urls):
             guard !urls.isEmpty else { throw ClipboardError.contentMissing("files") }

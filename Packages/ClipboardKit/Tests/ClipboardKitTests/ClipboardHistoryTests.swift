@@ -144,6 +144,7 @@ final class ClipboardHistoryTests: XCTestCase {
         copy("gamma")
         XCTAssertEqual(try previews(), ["gamma", "beta", "alpha"])
         apps.front = SourceApp(bundleID: "com.example.browser", name: "Browser")
+        history.checkNow() // a tick passes between switching apps and copying
         XCTAssertEqual(copy("alpha"), .movedToTop(first))
         XCTAssertEqual(try previews(), ["alpha", "gamma", "beta"])
         XCTAssertEqual(try history.count(), 3)
@@ -294,6 +295,7 @@ final class ClipboardHistoryTests: XCTestCase {
         XCTAssertEqual(copy("hunter2"), .skippedExcludedApp("com.example.vault"))
         XCTAssertEqual(pasteboard.contentReads, reads)
         apps.front = SourceApp(bundleID: "com.example.editor", name: "Editor")
+        history.checkNow() // a tick passes between switching apps and copying
         guard case .recorded = copy("fine") else { return XCTFail() }
         XCTAssertEqual(try previews(), ["fine"])
     }
@@ -388,7 +390,7 @@ final class ClipboardHistoryTests: XCTestCase {
 
         try history.copyToPasteboard(image)
         XCTAssertEqual(pasteboard.items.first?[PasteboardTypes.png], png)
-        XCTAssertNotNil(pasteboard.items.first?[PasteboardTypes.tiff])
+        XCTAssertNil(pasteboard.items.first?[PasteboardTypes.tiff], "no TIFF is made on the main thread")
         try history.copyToPasteboard(files)
         XCTAssertEqual(pasteboard.fileURLs().map(\.path), ["/tmp/one.txt", "/tmp/two.txt"])
         XCTAssertEqual(history.checkNow(), .unchanged)

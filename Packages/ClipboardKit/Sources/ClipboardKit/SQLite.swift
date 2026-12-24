@@ -68,7 +68,18 @@ final class SQLiteDatabase {
             case .null: rc = sqlite3_bind_null(stmt, i)
             case .int(let v): rc = sqlite3_bind_int64(stmt, i, v)
             case .double(let v): rc = sqlite3_bind_double(stmt, i, v)
-            case .text(let v): rc = sqlite3_bind_text(stmt, i, v, -1, SQLITE_TRANSIENT)
+            case .text(let v):
+                // Explicit byte length, so text containing NUL is stored whole.
+                var copy = v
+                rc = copy.withUTF8 { buffer in
+                    // A zero-length buffer may have no base address, which SQLite would bind as NULL.
+                    guard let base = buffer.baseAddress, buffer.count > 0 else {
+                        return sqlite3_bind_text(stmt, i, "", 0, SQLITE_TRANSIENT)
+                    }
+                    return base.withMemoryRebound(to: CChar.self, capacity: buffer.count) {
+                        sqlite3_bind_text(stmt, i, $0, Int32(buffer.count), SQLITE_TRANSIENT)
+                    }
+                }
             case .blob(let v):
                 rc = v.withUnsafeBytes { buffer in
                     sqlite3_bind_blob(stmt, i, buffer.baseAddress, Int32(buffer.count), SQLITE_TRANSIENT)
@@ -85,6 +96,9 @@ final class SQLiteDatabase {
             while try stmt.step() {}
         }
     }
+
+    /// Primary result code of the most recent failed call (for example `SQLITE_NOTADB`).
+    var primaryErrorCode: Int32 { handle.map { sqlite3_errcode($0) & 0xff } ?? SQLITE_MISUSE }
 
     var changes: Int { Int(sqlite3_changes(handle)) }
     var lastInsertRowID: Int64 { sqlite3_last_insert_rowid(handle) }
@@ -131,8 +145,10 @@ struct Statement {
     func isNull(_ column: Int32) -> Bool { sqlite3_column_type(stmt, column) == SQLITE_NULL }
 
     func text(_ column: Int32) -> String? {
-        guard let cString = sqlite3_column_text(stmt, column) else { return nil }
-        return String(cString: cString)
+        // sqlite3_column_text must come before sqlite3_column_bytes. Reading by length keeps NULs.
+        guard let bytes = sqlite3_column_text(stmt, column) else { return nil }
+        let count = Int(sqlite3_column_bytes(stmt, column))
+        return String(decoding: UnsafeBufferPointer(start: bytes, count: count), as: UTF8.self)
     }
 
     func blob(_ column: Int32) -> Data? {
