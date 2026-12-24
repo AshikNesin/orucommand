@@ -1,15 +1,15 @@
 import AppKit
 
-/// The result list: an AppKit table with reused row views, one line per result.
-final class ResultListView: NSView, ResultsPresenter, NSTableViewDataSource, NSTableViewDelegate {
+/// The result list: one line per result, with optional section headers. See `ResultCanvas` for
+/// why it draws its rows itself.
+final class ResultListView: ResultCanvas, ResultsPresenter {
     private enum Row {
         case header(String)
         case item(Int)
     }
 
-    private let scroll = NSScrollView()
-    private let table = ListTableView()
     private var rows: [Row] = []
+    private var rowTops: [CGFloat] = []
     private var items: [ResultItem] = []
     private var rowOfItem: [Int] = []
     private var selected: Int?
@@ -18,88 +18,57 @@ final class ResultListView: NSView, ResultsPresenter, NSTableViewDataSource, NST
     var onActivate: ((ResultItem, Bool) -> Void)?
     var onSelectionChange: (() -> Void)?
 
-    override init(frame: NSRect) {
-        super.init(frame: frame)
-        let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("result"))
-        column.resizingMask = .autoresizingMask
-        table.addTableColumn(column)
-        table.headerView = nil
-        table.style = .plain
-        table.backgroundColor = .clear
-        table.intercellSpacing = .zero
-        table.selectionHighlightStyle = .none
-        table.allowsEmptySelection = true
-        table.allowsMultipleSelection = false
-        table.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
-        table.focusRingType = .none
-        table.dataSource = self
-        table.delegate = self
-        table.target = self
-        table.action = #selector(clicked)
-
-        scroll.documentView = table
-        scroll.drawsBackground = false
-        // No scroll bar: the selection shows where you are, and a bar that is always on (as with
-        // a mouse attached) would cut into the rows.
-        scroll.hasVerticalScroller = false
-        scroll.automaticallyAdjustsContentInsets = false
-        scroll.contentInsets = NSEdgeInsets(top: Metrics.listPadding, left: 0, bottom: Metrics.listPadding, right: 0)
-        scroll.autoresizingMask = [.width, .height]
-        scroll.frame = bounds
-        addSubview(scroll)
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
+    private static let titleFont = NSFont.systemFont(ofSize: 14)
+    private static let subtitleFont = NSFont.systemFont(ofSize: 13)
+    private static let kindFont = NSFont.systemFont(ofSize: 12)
+    private static let headerFont = NSFont.systemFont(ofSize: 11, weight: .semibold)
 
     // MARK: ResultsPresenter
 
     func show(_ sections: [ResultSection]) {
         rows.removeAll(keepingCapacity: true)
+        rowTops.removeAll(keepingCapacity: true)
         items.removeAll(keepingCapacity: true)
         rowOfItem.removeAll(keepingCapacity: true)
+        var y = Metrics.listPadding
         for section in sections where !section.items.isEmpty {
-            if let title = section.title { rows.append(.header(title)) }
+            if let title = section.title {
+                rows.append(.header(title))
+                rowTops.append(y)
+                y += Metrics.headerHeight
+            }
             for item in section.items {
                 rowOfItem.append(rows.count)
                 rows.append(.item(items.count))
+                rowTops.append(y)
                 items.append(item)
+                y += Metrics.rowHeight
             }
         }
+        contentHeight = items.isEmpty ? 0 : y + Metrics.listPadding
         selected = items.isEmpty ? nil : 0
-        table.reloadData()
-        applySelection(scroll: false)
-        scroll.contentView.scroll(to: NSPoint(x: 0, y: -Metrics.listPadding))
-        scroll.reflectScrolledClipView(scroll.contentView)
+        scroll(to: 0)
+        needsDisplay = true
     }
 
     var selectedItem: ResultItem? { selected.map { items[$0] } }
     var allItems: [ResultItem] { items }
     var isEmpty: Bool { items.isEmpty }
-
-    var preferredHeight: CGFloat {
-        var height = Metrics.listPadding * 2
-        for row in rows {
-            if case .header = row { height += Metrics.headerHeight } else { height += Metrics.rowHeight }
-            if height >= Metrics.maxListHeight { return Metrics.maxListHeight }
-        }
-        return height
-    }
+    var preferredHeight: CGFloat { viewportHeight }
 
     func move(_ direction: MoveDirection) {
         guard let current = selected, !items.isEmpty else { return }
         switch direction {
-        case .down: selected = current + 1 < items.count ? current + 1 : 0
-        case .up: selected = current > 0 ? current - 1 : items.count - 1
+        case .down: select(current + 1 < items.count ? current + 1 : 0)
+        case .up: select(current > 0 ? current - 1 : items.count - 1)
         case .left, .right: return
         }
-        applySelection(scroll: true)
         onSelectionChange?()
     }
 
     func select(id: String) {
         guard let index = items.firstIndex(where: { $0.id == id }) else { return }
-        selected = index
-        applySelection(scroll: true)
+        select(index)
     }
 
     func visibleItem(_ number: Int) -> ResultItem? {
@@ -110,259 +79,123 @@ final class ResultListView: NSView, ResultsPresenter, NSTableViewDataSource, NST
     func setRowHints(_ prefix: String?) {
         guard prefix != hintPrefix else { return }
         hintPrefix = prefix
-        refreshHints()
+        needsDisplay = true
     }
 
-    // MARK: Selection and hints
+    // MARK: Rows
 
-    private func applySelection(scroll shouldScroll: Bool) {
-        guard let selected else { return table.deselectAll(nil) }
-        let row = rowOfItem[selected]
-        table.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
-        guard shouldScroll else { return }
-        // Bring a section header along when moving up to the first row under it.
-        if row > 0, case .header = rows[row - 1] { table.scrollRowToVisible(row - 1) }
-        table.scrollRowToVisible(row)
-        if hintPrefix != nil { refreshHints() }
+    private func frame(ofRow row: Int) -> NSRect {
+        let height: CGFloat
+        if case .header = rows[row] { height = Metrics.headerHeight } else { height = Metrics.rowHeight }
+        return NSRect(x: 0, y: rowTops[row], width: bounds.width, height: height)
+    }
+
+    private func select(_ index: Int) {
+        if let selected { invalidate(frame(ofRow: rowOfItem[selected])) }
+        selected = index
+        let row = rowOfItem[index]
+        var rect = frame(ofRow: row)
+        invalidate(rect)
+        // Bring a section header along when moving up to the first row under it, and the
+        // padding at either end of the list.
+        if row > 0, case .header = rows[row - 1] { rect = rect.union(frame(ofRow: row - 1)) }
+        if rect.minY <= Metrics.listPadding + Metrics.headerHeight { rect.origin.y = 0; rect.size.height += Metrics.listPadding }
+        if row == rows.count - 1 { rect.size.height += Metrics.listPadding }
+        reveal(rect)
+        if hintPrefix != nil { needsDisplay = true }
+    }
+
+    override func didScroll() {
+        // The row shortcuts count from the first row in view.
     }
 
     /// Item indexes of the rows that are fully in view, top to bottom.
     private func visibleItemIndexes() -> [Int] {
-        let visibleRect = table.visibleRect
-        let range = table.rows(in: visibleRect)
-        guard range.length > 0 else { return [] }
+        let visible = visibleContent
         var indexes: [Int] = []
-        for row in range.location..<(range.location + range.length) {
-            guard case .item(let index) = rows[row] else { continue }
-            let rect = table.rect(ofRow: row)
-            if rect.minY >= visibleRect.minY - 1, rect.maxY <= visibleRect.maxY + 1 { indexes.append(index) }
+        for (index, row) in rowOfItem.enumerated() {
+            let rect = frame(ofRow: row)
+            if rect.minY >= visible.minY - 1, rect.maxY <= visible.maxY + 1 { indexes.append(index) }
+            if rect.minY > visible.maxY { break }
         }
         return indexes
     }
 
-    private func refreshHints() {
-        let visible = visibleItemIndexes()
-        table.enumerateAvailableRowViews { rowView, row in
-            guard case .item(let index) = self.rows[row],
-                  let cell = rowView.view(atColumn: 0) as? ResultCellView else { return }
-            if let prefix = self.hintPrefix, let position = visible.firstIndex(of: index), position < 9 {
-                cell.hint = prefix + String(position + 1)
-            } else {
-                cell.hint = nil
-            }
-        }
-    }
-
-    @objc private func clicked() {
-        let row = table.clickedRow
-        guard row >= 0, case .item(let index) = rows[row] else { return }
-        selected = index
-        applySelection(scroll: false)
+    override func mouseDown(with event: NSEvent) {
+        let point = contentPoint(for: event)
+        guard let row = rows.indices.first(where: { frame(ofRow: $0).contains(point) }),
+              case .item(let index) = rows[row] else { return }
+        select(index)
         onSelectionChange?()
-        let secondary = NSApp.currentEvent?.modifierFlags.contains(.command) == true
-        onActivate?(items[index], secondary)
+        onActivate?(items[index], event.modifierFlags.contains(.command))
     }
 
-    // MARK: Table
+    // MARK: Drawing
 
-    func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
-
-    func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
-        if case .header = rows[row] { return Metrics.headerHeight }
-        return Metrics.rowHeight
-    }
-
-    func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool {
-        if case .item = rows[row] { return true }
-        return false
-    }
-
-    func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
-        let identifier = NSUserInterfaceItemIdentifier("row")
-        return tableView.makeView(withIdentifier: identifier, owner: nil) as? ResultRowView ?? {
-            let view = ResultRowView()
-            view.identifier = identifier
-            return view
-        }()
-    }
-
-    func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
-        switch rows[row] {
-        case .header(let title):
-            let identifier = NSUserInterfaceItemIdentifier("header")
-            let view = tableView.makeView(withIdentifier: identifier, owner: nil) as? SectionHeaderView ?? {
-                let view = SectionHeaderView()
-                view.identifier = identifier
-                return view
-            }()
-            view.title = title
-            return view
-        case .item(let index):
-            let identifier = NSUserInterfaceItemIdentifier("cell")
-            let view = tableView.makeView(withIdentifier: identifier, owner: nil) as? ResultCellView ?? {
-                let view = ResultCellView()
-                view.identifier = identifier
-                return view
-            }()
-            view.configure(items[index])
-            view.hint = nil
-            return view
-        }
-    }
-}
-
-/// A table that never takes keyboard focus: typing always goes to the search field.
-private final class ListTableView: NSTableView {
-    override var acceptsFirstResponder: Bool { false }
-}
-
-/// Draws the selection as a rounded, inset highlight instead of a full-width bar.
-final class ResultRowView: NSTableRowView {
-    override var isSelected: Bool { didSet { if isSelected != oldValue { needsDisplay = true } } }
-    override var isOpaque: Bool { false }
-
-    override func drawBackground(in dirtyRect: NSRect) {
-        guard isSelected else { return }
-        Palette.selection.setFill()
-        NSBezierPath(roundedRect: bounds.insetBy(dx: Metrics.selectionInset, dy: 0), xRadius: 8, yRadius: 8).fill()
-    }
-
-    override func drawSelection(in dirtyRect: NSRect) {}
-}
-
-final class SectionHeaderView: NSView {
-    private let label = NSTextField(labelWithString: "")
-
-    override init(frame: NSRect) {
-        super.init(frame: frame)
-        label.font = .systemFont(ofSize: 11, weight: .semibold)
-        label.textColor = .tertiaryLabelColor
-        addSubview(label)
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-
-    var title: String {
-        get { label.stringValue }
-        set { label.stringValue = newValue }
-    }
-
-    override func layout() {
-        super.layout()
-        let height = ceil(label.intrinsicContentSize.height)
-        label.frame = NSRect(x: Metrics.contentInset, y: (bounds.height - height) / 2 - 1,
-                             width: bounds.width - Metrics.contentInset * 2, height: height)
-    }
-}
-
-/// One result: picture, title, an optional quieter subtitle, and the kind on the right.
-final class ResultCellView: NSView {
-    private let iconView = NSImageView()
-    private let titleLabel = NSTextField(labelWithString: "")
-    private let subtitleLabel = NSTextField(labelWithString: "")
-    private let kindLabel = NSTextField(labelWithString: "")
-    private let badgeView = NSImageView()
-    private var source: IconSource?
-    private var kind = ""
-
-    /// A row shortcut such as "⌘1", shown in place of the kind while the modifier is held.
-    var hint: String? {
-        didSet {
-            guard hint != oldValue else { return }
-            kindLabel.stringValue = hint ?? kind
-            kindLabel.textColor = hint == nil ? .tertiaryLabelColor : .secondaryLabelColor
-            needsLayout = true
-        }
-    }
-
-    override init(frame: NSRect) {
-        super.init(frame: frame)
-        iconView.imageScaling = .scaleProportionallyDown
-        titleLabel.font = .systemFont(ofSize: 14)
-        titleLabel.textColor = .labelColor
-        titleLabel.lineBreakMode = .byTruncatingTail
-        subtitleLabel.font = .systemFont(ofSize: 13)
-        subtitleLabel.textColor = .secondaryLabelColor
-        subtitleLabel.lineBreakMode = .byTruncatingTail
-        kindLabel.font = .systemFont(ofSize: 12)
-        kindLabel.textColor = .tertiaryLabelColor
-        kindLabel.alignment = .right
-        badgeView.contentTintColor = .tertiaryLabelColor
-        badgeView.imageScaling = .scaleNone
-        for view in [iconView, titleLabel, subtitleLabel, kindLabel, badgeView] { addSubview(view) }
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-
-    override var isFlipped: Bool { true }
-
-    func configure(_ item: ResultItem) {
-        titleLabel.stringValue = item.title
-        subtitleLabel.stringValue = item.subtitle ?? ""
-        subtitleLabel.isHidden = item.subtitle == nil
-        kind = item.kind
-        kindLabel.stringValue = hint ?? kind
-
-        if let symbol = item.badgeSymbol {
-            let configuration = NSImage.SymbolConfiguration(pointSize: 10, weight: .semibold)
-            badgeView.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?.withSymbolConfiguration(configuration)
-            badgeView.isHidden = false
+    override func drawContent(in rect: NSRect) {
+        let hints: [Int: Int]
+        if hintPrefix != nil {
+            hints = Dictionary(uniqueKeysWithValues: visibleItemIndexes().prefix(9).enumerated().map { ($1, $0 + 1) })
         } else {
-            badgeView.isHidden = true
+            hints = [:]
         }
-
-        source = item.icon
-        if case .symbol = item.icon { iconView.contentTintColor = .secondaryLabelColor } else { iconView.contentTintColor = nil }
-        if let image = IconCache.shared.cached(item.icon, size: Metrics.iconSize) {
-            iconView.image = image
-        } else {
-            iconView.image = nil
-            let wanted = item.icon
-            IconCache.shared.load(wanted, size: Metrics.iconSize) { [weak self] image in
-                // The row may have been reused for another result by the time the picture is ready.
-                if self?.source == wanted { self?.iconView.image = image }
+        for row in rows.indices {
+            let frame = frame(ofRow: row)
+            if frame.maxY < rect.minY { continue }
+            if frame.minY > rect.maxY { break }
+            switch rows[row] {
+            case .header(let title):
+                ResultCanvas.draw(title, attributes: ResultCanvas.attributes(ResultListView.headerFont, .tertiaryLabelColor),
+                                  x: Metrics.contentInset, midY: frame.midY + 1, maxWidth: frame.width - Metrics.contentInset * 2)
+            case .item(let index):
+                draw(items[index], index: index, in: frame, hint: hints[index].map { (hintPrefix ?? "") + String($0) })
             }
         }
-        needsLayout = true
     }
 
-    override func layout() {
-        super.layout()
+    private func draw(_ item: ResultItem, index: Int, in frame: NSRect, hint: String?) {
+        if index == selected {
+            Palette.selection.setFill()
+            NSBezierPath(roundedRect: frame.insetBy(dx: Metrics.selectionInset, dy: 0), xRadius: 8, yRadius: 8).fill()
+        }
         let inset = Metrics.contentInset
-        let icon = Metrics.iconSize
-        iconView.frame = NSRect(x: inset, y: (bounds.height - icon) / 2, width: icon, height: icon)
+        let size = Metrics.iconSize
+        let iconRect = NSRect(x: inset, y: frame.midY - size / 2, width: size, height: size)
+        if case .symbol(let name) = item.icon {
+            if let image = symbol(name, pointSize: size * 0.62, color: .secondaryLabelColor) {
+                ResultCanvas.drawCentred(image, in: iconRect)
+            }
+        } else if let image = IconCache.shared.cached(item.icon, size: size) {
+            image.draw(in: iconRect, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+        } else {
+            let wanted = item.id
+            IconCache.shared.load(item.icon, size: size) { [weak self] _ in
+                // The list may show something else by the time the picture is ready.
+                guard let self, index < self.items.count, self.items[index].id == wanted else { return }
+                self.invalidate(self.frame(ofRow: self.rowOfItem[index]))
+            }
+        }
 
-        let kindWidth = kindLabel.stringValue.isEmpty ? 0 : kindLabel.textWidth
-        let kindHeight = ceil(kindLabel.intrinsicContentSize.height)
-        kindLabel.frame = NSRect(x: bounds.width - inset - kindWidth, y: (bounds.height - kindHeight) / 2,
-                                 width: kindWidth, height: kindHeight)
+        let right = frame.maxX - inset
+        let kindWidth = ResultCanvas.draw(
+            hint ?? item.kind,
+            attributes: ResultCanvas.attributes(ResultListView.kindFont, hint == nil ? .tertiaryLabelColor : .secondaryLabelColor),
+            x: right, midY: frame.midY, maxWidth: 240, alignRight: true)
 
-        let left = inset + icon + 10
-        var available = kindLabel.frame.minX - 12 - left
-        let titleHeight = ceil(titleLabel.intrinsicContentSize.height)
-        let titleWidth = min(titleLabel.textWidth, max(0, available))
-        titleLabel.frame = NSRect(x: left, y: (bounds.height - titleHeight) / 2, width: titleWidth, height: titleHeight)
-        var x = left + titleWidth
+        var x = inset + size + 10
+        var available = right - kindWidth - 12 - x
+        let titleWidth = ResultCanvas.draw(item.title, attributes: ResultCanvas.attributes(ResultListView.titleFont, .labelColor),
+                                           x: x, midY: frame.midY, maxWidth: available)
+        x += titleWidth
         available -= titleWidth
-
-        if !badgeView.isHidden {
-            badgeView.frame = NSRect(x: x + 5, y: (bounds.height - 14) / 2, width: 14, height: 14)
+        if let badge = item.badgeSymbol, let image = symbol(badge, pointSize: 10, weight: .semibold, color: .tertiaryLabelColor) {
+            ResultCanvas.drawCentred(image, in: NSRect(x: x + 5, y: frame.midY - 7, width: 14, height: 14))
             x += 19
             available -= 19
         }
-        if !subtitleLabel.isHidden {
-            let height = ceil(subtitleLabel.intrinsicContentSize.height)
-            let width = min(subtitleLabel.textWidth, max(0, available - 8))
-            subtitleLabel.frame = NSRect(x: x + 8, y: (bounds.height - height) / 2 + 0.5, width: width, height: height)
+        if let subtitle = item.subtitle {
+            ResultCanvas.draw(subtitle, attributes: ResultCanvas.attributes(ResultListView.subtitleFont, .secondaryLabelColor),
+                              x: x + 8, midY: frame.midY + 0.5, maxWidth: available - 8)
         }
-    }
-}
-
-extension NSTextField {
-    /// The width the whole text needs on one line. `intrinsicContentSize` comes up a few points
-    /// short for labels inside a vibrant view, which truncates text that would fit.
-    var textWidth: CGFloat {
-        guard !stringValue.isEmpty, let font else { return 0 }
-        return ceil((stringValue as NSString).size(withAttributes: [.font: font]).width) + 6
     }
 }

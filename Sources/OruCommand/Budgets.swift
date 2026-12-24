@@ -12,6 +12,7 @@ final class BudgetsRun {
     private let output: String
     private var showTimes: [Double] = []
     private var keyTimes: [Double] = []
+    private var keyLog: [String] = []
     private var steps: [() -> Void] = []
 
     private static let rounds = 20
@@ -86,9 +87,17 @@ final class BudgetsRun {
                                            windowNumber: app.panel.window.windowNumber, context: nil,
                                            characters: characters, charactersIgnoringModifiers: characters,
                                            isARepeat: false, keyCode: code) else { return }
+        func cpu() -> Double { Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)) / 1e6 }
+        let cpu0 = cpu()
         app.panel.window.sendEvent(event)
-        app.panel.flush()
+        let t1 = now
+        app.panel.window.displayIfNeeded()
+        let t2 = now
+        CATransaction.flush()
+        let t3 = now
         keyTimes.append((now - start) * 1000)
+        keyLog.append(String(format: "%.1f (send %.1f display %.1f flush %.1f cpu %.1f) %@ '%@'", (t3 - start) * 1000,
+                             (t1 - start) * 1000, (t2 - t1) * 1000, (t3 - t2) * 1000, cpu() - cpu0, app.panel.mode.id, app.panel.query))
     }
 
     private func finish() {
@@ -104,6 +113,8 @@ final class BudgetsRun {
             "show_ms": summary(showTimes),
             "key_ms": summary(keyTimes),
             "frame_ms": frame,
+            "show_log": showTimes.map { ($0 * 10).rounded() / 10 },
+            "key_log": keyLog,
             "apps": app.index.apps.count,
             "panes": app.index.panes.count,
             "keystrokes": keyTimes.count,
